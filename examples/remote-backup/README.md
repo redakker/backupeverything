@@ -2,12 +2,19 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-At 03:00 the `documents` job mirrors `source` and keeps five local archives. It copies each verified archive to `backup-server`, an SSH alias, where the newest fourteen archives are kept. Compose mounts the source and `./ssh` read-only and the `backups`, `archives`, and `logs` directories read-write.
+At 03:00 the `documents` job mirrors `source` and keeps five local archives. It copies each verified archive to `backup-server`, an SSH alias, where the newest fourteen archives are kept. Compose creates the local `backups`, `archives`, and `logs` directories. The read-only source and `./ssh` must already exist.
+
+Point the source bind at existing data or prepare an optional sample source.
 
 ```bash
 base=/srv/docker-backup-demo/remote-backup
-sudo install -d "$base/"{source,backups,archives,logs}
+sudo install -d "$base/source"
 printf 'Test document\n' | sudo tee "$base/source/example.txt"
+```
+
+Prepare the SSH directory and key.
+
+```bash
 install -d -m 0700 ssh
 ssh-keygen -t ed25519 -N '' -f ssh/id_ed25519
 ```
@@ -24,11 +31,15 @@ Host backup-server
 
 ```bash
 chmod 0600 ssh/config ssh/known_hosts
-docker compose build
-docker compose run --rm backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'test -w /srv/docker-backup/remote && command -v rsync bash sha256sum df'
-docker compose up -d
+docker compose up -d --build
+```
+
+Optionally check the SSH connection and verify a manual backup.
+
+```bash
+docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'test -w /srv/docker-backup/remote && command -v rsync bash sha256sum df'
 docker compose exec backup backup --job documents
-docker compose run --rm backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'find /srv/docker-backup/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
+docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'find /srv/docker-backup/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
 ```
 
 A connection, transfer, or verification error leaves previous remote archives in place and the job reports partial. A separate local primary archive remains available.

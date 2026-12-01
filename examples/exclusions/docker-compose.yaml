@@ -19,12 +19,12 @@ services:
         source: /srv/docker-backup-demo/exclusions/backups
         target: /host/srv/docker-backup-demo/exclusions/backups
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: /srv/docker-backup-demo/exclusions/logs
         target: /host/srv/docker-backup-demo/exclusions/logs
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: ./config.yaml
         target: /app/config.yaml

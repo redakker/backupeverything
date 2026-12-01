@@ -2,12 +2,17 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-The `documents` job mirrors `source` daily at 03:00 and publishes to `backup/demo/jobs/documents` and `backup/demo/status`. The source bind is read-only and `backups` and `logs` are writable. This example keeps one current mirror and uses no archives. It requires a reachable MQTT broker and an allowed user/password.
+The `documents` job mirrors `source` daily at 03:00 and publishes to `backup/demo/jobs/documents` and `backup/demo/status`. Compose creates the writable `backups` and `logs` directories. This example keeps one current mirror and requires a reachable MQTT broker and valid credentials.
+
+Point the read-only source bind at existing data or prepare an optional sample source.
 
 ```bash
 base=/srv/docker-backup-demo/mqtt
-sudo install -d "$base/"{source,backups,logs}
+sudo install -d "$base/source"
 printf 'Test document\n' | sudo tee "$base/source/example.txt"
+```
+
+```bash
 cp .env.example .env
 chmod 0600 .env
 ```
@@ -15,6 +20,7 @@ chmod 0600 .env
 Set `host` in `config.yaml` to the actual broker address and fill in the credentials in `.env`. Use TLS if the link needs transport protection and follow the [MQTT guide](../../README.md#mqtt-monitoring) for CA and port configuration.
 
 ```bash
+base=/srv/docker-backup-demo/mqtt
 docker compose up -d --build
 docker compose exec backup backup --job documents
 docker compose logs --tail=80 backup

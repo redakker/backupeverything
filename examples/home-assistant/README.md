@@ -2,12 +2,17 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-The service backs up `source` daily at 03:00 and publishes its job and aggregate status to the existing MQTT broker. It keeps a mirror without archived versions. The source bind is read-only and `backups` and `logs` are writable.
+The service backs up `source` daily at 03:00 and publishes its job and aggregate status to the existing MQTT broker. It keeps one current mirror. Compose creates the writable `backups` and `logs` directories.
+
+Point the read-only source bind at existing data or prepare an optional sample source.
 
 ```bash
 base=/srv/docker-backup-demo/home-assistant
-sudo install -d "$base/"{source,backups,logs}
+sudo install -d "$base/source"
 printf 'Test document\n' | sudo tee "$base/source/example.txt"
+```
+
+```bash
 cp .env.example .env
 chmod 0600 .env
 ```
@@ -15,6 +20,7 @@ chmod 0600 .env
 Set the broker hostname in `config.yaml` and fill in the broker credentials in `.env`. Configure Home Assistant to use that broker and merge the keys in [home-assistant.yaml](home-assistant.yaml) into your configuration. If `automation: !include automations.yaml` is already configured, append the two automation list entries to that file. Check the entity ID in the overdue automation, especially if Home Assistant added a suffix.
 
 ```bash
+base=/srv/docker-backup-demo/home-assistant
 docker compose up -d --build
 docker compose exec backup backup --job documents
 sudo find "$base/backups/documents" -type f

@@ -24,33 +24,17 @@ Docker Backup runs independent Linux backup jobs from one YAML file. Each job mi
 
 ## Quick start
 
-Use a Linux Docker Engine and the Docker Compose v2 plugin with support for `bind.create_host_path`. The image builds locally for amd64 or arm64 and downloads pinned tools. Docker needs access to Debian package mirrors and GitHub releases during the build. Run the following from the repository root in Bash.
+### Installation
+
+Use Docker Engine on Linux and a Docker Compose plugin that supports `bind.create_host_path`. Clone this repository, open its directory, and copy the minimal configuration.
 
 ```bash
-sudo install -d /srv/docker-backup-demo/{source,backups,logs}
-printf 'Hello from the source\n' | sudo tee /srv/docker-backup-demo/source/hello.txt
 cp examples/minimal/config.yaml config.yaml
-docker compose config --quiet
-docker compose build
-docker compose run --rm backup backup --validate
-docker compose up -d
-docker compose exec backup backup --job documents --dry-run
-docker compose exec backup backup --job documents
-docker compose logs --tail=80 backup
-sudo cmp /srv/docker-backup-demo/source/hello.txt \
-  /srv/docker-backup-demo/backups/documents/srv/docker-backup-demo/source/hello.txt
 ```
 
-`cmp` exits zero without printing anything when the files match. The job reports `success` in the logs and in `docker compose exec backup backup --list-jobs`. It also runs at minute 0 of each hour. The first successful run creates the mirror and log shown below.
+### Configuration
 
-```text
-/srv/docker-backup-demo/
-├── source/hello.txt
-├── backups/documents/srv/docker-backup-demo/source/hello.txt
-└── logs/documents_<run-id>.log
-```
-
-The complete minimal `config.yaml` is supplied in [examples/minimal/config.yaml](examples/minimal/config.yaml).
+In `config.yaml`, set the job's `sources`, `destination`, and `schedule`. Use existing source files or directories and write all data paths as absolute paths on the Docker host. The supplied job runs at minute 0 of each hour.
 
 ```yaml
 logging:
@@ -64,7 +48,49 @@ jobs:
     destination: /srv/docker-backup-demo/backups/documents
 ```
 
-The complete [docker-compose.yaml](docker-compose.yaml) is included in the repository. It mounts the three directories created above. Timezone defaults to UTC. The optional `.env.example` supplies `TZ`; a YAML `timezone` takes precedence.
+Adjust the corresponding binds in `docker-compose.yaml`. For example, a source at `/srv/photos` is mounted read-only at `/host/srv/photos`. Expose the local backup and log directories as writable binds. The supplied Compose file creates those directories on the host if they are missing and stores job state in a Docker-managed named volume. [Compose file](docker-compose.yaml) · [Mount policy](#host-filesystem-and-mounts)
+
+### Starting the application
+
+```bash
+docker compose up -d --build
+```
+
+Compose builds the image and starts the service. The service validates `config.yaml` during startup. The build downloads pinned tools and needs access to Debian package mirrors and GitHub releases.
+
+### Verifying the first backup
+
+Wait for the first scheduled run or start one manually. Optional checks for the supplied `documents` job are below.
+
+```bash
+docker compose exec backup backup --validate
+docker compose exec backup backup --job documents --dry-run
+docker compose exec backup backup --job documents
+docker compose exec backup backup --list-jobs
+docker compose logs --tail=80 backup
+```
+
+Look for `status=success` in the job listing and compare a backed-up file with its source. With the default path layout, the source's full path appears beneath the job's destination.
+
+### Optional demo setup
+
+To try the supplied configuration and binds as written, prepare only the sample source before starting the service.
+
+```bash
+sudo install -d /srv/docker-backup-demo/source
+printf 'Hello from the source\n' | sudo tee /srv/docker-backup-demo/source/hello.txt
+```
+
+After the first successful backup, compare the sample with its mirror. An exit code of zero means the files match.
+
+```bash
+sudo cmp /srv/docker-backup-demo/source/hello.txt \
+  /srv/docker-backup-demo/backups/documents/srv/docker-backup-demo/source/hello.txt
+```
+
+### Advanced usage
+
+The service defaults to UTC. Set `timezone` in YAML or copy the optional `.env.example` to `.env` and set `TZ`. Keep at least 1024 MiB free on the backup filesystem for the default reserve. See the [practical examples](#practical-examples) for archives, external and remote copies, databases, and monitoring.
 
 <details>
 <summary>Show the complete Compose file</summary>
@@ -91,12 +117,12 @@ services:
         source: /srv/docker-backup-demo/backups
         target: /host/srv/docker-backup-demo/backups
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: /srv/docker-backup-demo/logs
         target: /host/srv/docker-backup-demo/logs
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: ./config.yaml
         target: /app/config.yaml
@@ -117,8 +143,6 @@ volumes:
 ```
 
 </details>
-
-Set aside at least 1024 MiB of space on the backup filesystem for the default reserve. To try the service with a smaller fixture filesystem, set a lower `sync.min_free_space_mb` explicitly. The quick start uses local files, a mirror, and disk logs. The other features are optional.
 
 ## How backups work
 
@@ -158,7 +182,16 @@ With `sync.delete: false`, deleting a file from the source leaves its copy on th
 
 Put **original host paths** in YAML. A host path of `/srv/photos` typically has `source: /srv/photos` and `target: /host/srv/photos` in Compose. `HOST_ROOT=/host` gives the engine its single translation prefix, so the YAML continues to say `/srv/photos`. State and configuration themselves use process paths such as `/app/state` and `/app/config.yaml`.
 
-Use selective binds for normal operation. To add a source, create or locate its host directory, add a read-only bind with `create_host_path: false`, and add its original path to `sources`. To add a destination, create the host parent, expose it read-write, and reference a dedicated job directory below it. Mounting the parent allows the engine to create only the child directories it needs. Missing mount coverage or a read-only destination causes a failure before a write. `create_host_path: false` keeps a typo in a source bind from becoming a new empty directory.
+Use selective binds for normal operation. To add a source, point a read-only bind at the existing host file or directory and add its original path to `sources`. To add a destination, expose a dedicated job directory or its parent as a writable bind. Compose can create an ordinary local output directory during startup. The engine checks mount coverage and writability before creating any backup data.
+
+| Bind path | `bind.create_host_path` | What to prepare |
+| --- | --- | --- |
+| Ordinary local backup, log, archive, or secondary copy directory | `true` | Choose its absolute host path. Compose creates the directory if needed. |
+| Local application state directory, if using a bind | `true` | Bind it to `/app/state`. The backup user must own the directory and be able to write to it. The supplied files use a named volume instead. |
+| Backup source file or directory, `config.yaml`, SSH material, or secret | `false` | Ensure the actual file or directory exists and bind it read-only. |
+| External drive, network filesystem, or destination requiring mount identity checks | `false` | Mount the filesystem and prepare the bind path and configured sentinel before startup. |
+
+Keep `create_host_path: false` on sources so a typo fails at startup instead of presenting an empty source to rsync. Use the same setting on external or network paths so a missing mountpoint cannot become an ordinary host directory. The long bind syntax makes the creation policy explicit. [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/)
 
 Recreate the service with `docker compose up -d --force-recreate backup` after changing mounts, environment, or secrets. Restart the service for YAML changes written to the existing bind-mounted file. Editors that replace `config.yaml` atomically can leave the old bind pointing to the previous inode, in which case recreate the service too.
 
@@ -173,16 +206,18 @@ volumes:
     source: /
     target: /host
     read_only: true
+    bind:
+      create_host_path: false
   - type: bind
     source: /srv/docker-backup-demo/backups
     target: /host/srv/docker-backup-demo/backups
     bind:
-      create_host_path: false
+      create_host_path: true
   - type: bind
     source: /srv/docker-backup-demo/logs
     target: /host/srv/docker-backup-demo/logs
     bind:
-      create_host_path: false
+      create_host_path: true
 ```
 
 This mode exposes most of the host filesystem to the process and its configured hooks. Mount identity and permissions still apply to the selected paths. Use a narrower set of read-only binds when possible.
@@ -191,7 +226,7 @@ This mode exposes most of the host filesystem to the process and its configured 
 
 ### External filesystems
 
-A Docker bind can point at an ordinary directory on the system disk even if an external drive was expected there. On a confirmed external filesystem, put a unique marker such as `/mnt/backup-ssd/.docker-backup-drive` containing a single expected value. Set `required_mount` and `sentinel` on each source, mirror, archive, or local copy that relies on it. In Docker, the engine requires the exact mountpoint to be exposed and the sentinel to match on the same visible mount. Native Linux can verify an exact mountpoint without a sentinel. A sentinel by itself is also supported and must be on the mount covering the data path. See the [external drive example](examples/external-drive/README.md).
+A Docker bind can point at an ordinary directory on the system disk even if an external drive or network share was expected there. Keep `bind.create_host_path: false` for these mounts and for any bind that depends on their identity. Confirm the filesystem is mounted on the host, then place a unique marker such as `/mnt/backup-ssd/.docker-backup-drive` on that filesystem. Set `required_mount` and `sentinel` on each source, mirror, archive, or local copy that relies on it. In Docker, the engine requires the exact mountpoint to be exposed and the sentinel to match on the same visible mount. Native Linux can verify an exact mountpoint without a sentinel. A sentinel by itself is also supported and must be on the mount covering the data path. [External drive example](examples/external-drive/README.md)
 
 Default Docker bind propagation is private. A host filesystem mounted or remounted after container startup can leave the existing container bound to the old mount or to the directory underneath. Confirm the filesystem on the host with `findmnt --mountpoint /mnt/backup-ssd` and recreate the container. A marker proves the identity of the filesystem visible in the container. The host can still have moved to a different mount since creation. The engine rejects nested mounts inside a transfer tree and same-filesystem bind aliases that cause paths to overlap. Pick narrower roots for source trees with nested mounts.
 
@@ -217,7 +252,7 @@ Supercronic waits for active jobs at shutdown. Set `stop_grace_period` to fit yo
 
 ## Practical examples
 
-Each directory contains a complete Compose file, config, environment example, and operating instructions. The examples start from isolated demo paths. Set up any listed external resources before running an advanced example.
+Each directory contains a complete Compose file, config, environment example, and operating instructions. Use the sample source paths for a demo or point both YAML files at existing sources. Compose creates the ordinary local backup, archive, and log directories in these examples. Set up the listed external resources, credentials, and source binds before starting an advanced example.
 
 | Example | What it demonstrates |
 | --- | --- |
@@ -368,7 +403,7 @@ Use `backup --help` and `backup --version` for CLI details. `--validate` reads t
 
 `--all` prioritizes 1, then 2, then 3, then 4. Scheduled duplicates are logged and exit zero to avoid a scheduler error for an intentional skip. Dry runs use rsync's native dry run when the destination parent exists. They show validated paths and redacted effective config, itemized changes, planned archives, copy destinations, and local retention candidates. Hooks, MQTT, and normal run logs and state updates are bypassed. If a parent is absent or a skipped pre-command normally generates the source, estimates can be incomplete. Remote checks and retention are deferred. Dry runs use no execution lock and may observe a mirror while a real run changes it.
 
-To update, keep the same Compose project and state volume. Update the source checkout separately, validate your configuration, then run `docker compose up -d --build`. Use `docker compose down` when you want to stop and remove the container while retaining its named state volume. The `-v` flag also removes the named state volume and its history. Host configuration, mirror, archive, and log directories are kept separately by their binds.
+For a fresh deployment or a rebuild after updating the checkout, run `docker compose up -d --build`. Startup validates the configuration. Use the manual commands above to inspect a run or diagnose a problem. Keep the same Compose project, named state volume, and host binds when recreating the container. `docker compose down` keeps the named state volume. Adding `-v` removes it and its job history. Backups and logs in host binds survive container removal and recreation.
 
 ## Logs and container health
 
@@ -456,7 +491,7 @@ Create a separate restore directory, compare the restored data and permissions, 
 
 ### Mirror
 
-These commands restore one file and then an entire directory from the quick start.
+These commands restore one file and then an entire directory from the optional quick-start demo.
 
 ```bash
 restore_dir=$(mktemp -d)
@@ -532,7 +567,7 @@ Start with `docker compose ps`, `docker compose logs --tail=100 backup`, and `do
 
 | Symptom or code | Diagnosis and action |
 | --- | --- |
-| Container fails to start | Run `docker compose config` and inspect container logs. Create every referenced bind source. Use `backup --validate` for `CONFIG_INVALID`, including misspelled field names, invalid types, conflicting paths or invalid options. |
+| Container fails to start | Read the output from `docker compose up -d --build`. For a missing bind, check the exact host path for the source, config file, credentials, or mounted filesystem. For local output paths, check that the daemon can create and mount the directory. Use `docker compose logs backup` and optional `backup --validate` to diagnose `CONFIG_INVALID`. |
 | Invalid cron or job absent | Inspect the job's `schedule` and enabled flag with `--list-jobs`. Quotes and five fields are required for ordinary YAML cron strings. Check the timezone and restart after validation. The active crontab is at `/app/run/crontab`. |
 | `SOURCE_NOT_FOUND` | Check the original file with `ls -ld` and check the matching path inside the container with `docker compose exec backup ls -ld /host/srv/docker-backup-demo/source`. If a hook generates a dump, inspect its exit and output. |
 | `SOURCE_NOT_MOUNTED` or `DESTINATION_NOT_MOUNTED` | Inspect coverage with `docker compose exec backup findmnt -T /host/srv/docker-backup-demo` or the specific available path. Check Compose bind targets, `HOST_ROOT`, and any symlink in the path. Recreate after fixing binds. |
@@ -555,6 +590,7 @@ Start with `docker compose ps`, `docker compose logs --tail=100 backup`, and `do
 ## Security and limitations
 
 - Restrict write access to destination roots, log directories, state, the configuration file, and any trusted hook code. The engine rejects obvious path and mount conflicts, but safe operation assumes an administrator controls these roots and their mounts throughout each run.
+- Enable automatic host-path creation only for ordinary local output and state directories. Check the original host paths before starting the service, and verify that any external drive or network share is mounted and has its expected sentinel.
 - Preserve access boundaries with read-only source mounts and narrowly scoped writable destinations. Docker socket access effectively grants administrative host access. The default deployment excludes the socket; examples that export from other containers explicitly add it.
 - Keep SSH keys dedicated to backup, verify host keys independently, and grant the remote user only its backup directory and necessary commands. Protect broker credentials, exports, archives and logs. Tar.gz compression provides no encryption at rest.
 - Mirrors are in-place synchronizations, with file-level replacement and no shared point-in-time snapshot. Quiesce applications, export through supported clients, or make a filesystem snapshot available as a source when consistency is required.
@@ -590,6 +626,6 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-The test image contains Bats, ShellCheck, and loopback MQTT and SSH services. The Docker suite runs from a Linux host with Bats and Docker. It uses generated paths, test-only mounts and a temporary named state volume, and includes a real minute-scheduled run. CI checks the YAML, ShellCheck, unit and integration suites, and local builds. The release workflow is separate and builds amd64 and arm64 images for GHCR when a maintainer pushes a version tag.
+The test image contains Bats, ShellCheck, and loopback MQTT and SSH services. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run. CI checks the YAML, ShellCheck, unit and integration suites, and local builds. The release workflow is separate and builds amd64 and arm64 images for GHCR when a maintainer pushes a version tag.
 
 The implementation uses Bash to orchestrate tools, yq to parse YAML, jq to validate and produce JSON, and a private state volume with atomically replaced JSON files. See [DESIGN.md](DESIGN.md) for safety decisions and [CHANGELOG.md](CHANGELOG.md) for release history.

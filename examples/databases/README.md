@@ -2,11 +2,11 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-The four jobs export MariaDB at 02:00, MySQL at 02:15, PostgreSQL at 02:30, and SQLite at 02:45. Each writes one `backup.sql` mirror and keeps seven completed archives. Compose mounts the exports read-only, `backups`, `archives`, and `logs` read-write, and the Docker socket for `docker exec`.
+The four jobs export MariaDB at 02:00, MySQL at 02:15, PostgreSQL at 02:30, and SQLite at 02:45. Each writes one `backup.sql` mirror and keeps seven completed archives. Compose creates the writable `backups`, `archives`, and `logs` directories and mounts the Docker socket for `docker exec`. Prepare the read-only export bind before startup so the application containers have a place to write their dumps.
 
 ```bash
 base=/srv/docker-backup-demo/databases
-sudo install -d "$base/exports/"{mariadb,mysql,postgres,sqlite} "$base/backups" "$base/archives" "$base/logs"
+sudo install -d "$base/exports/"{mariadb,mysql,postgres,sqlite}
 ```
 
 Configure the existing application containers with these bind mounts before deployment. Update the container names in the hooks if yours differ. Set jobs for databases you do not run to `enabled: false`.

@@ -19,17 +19,17 @@ services:
         source: /srv/docker-backup-demo/remote-backup/backups
         target: /host/srv/docker-backup-demo/remote-backup/backups
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: /srv/docker-backup-demo/remote-backup/archives
         target: /host/srv/docker-backup-demo/remote-backup/archives
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: /srv/docker-backup-demo/remote-backup/logs
         target: /host/srv/docker-backup-demo/remote-backup/logs
         bind:
-          create_host_path: false
+          create_host_path: true
       - type: bind
         source: ./config.yaml
         target: /app/config.yaml

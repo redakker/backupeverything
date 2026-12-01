@@ -2,12 +2,20 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-The `application` job mirrors `source` into `backups/application/source` daily at 02:00. It excludes Git directories, the source-root cache subtree, and names ending in `.tmp`. The source is mounted read-only and the backups and logs are writable. No archive history or external service is needed.
+The `application` job mirrors `source` into `backups/application/source` daily at 02:00. It excludes Git directories, the source-root cache subtree, and names ending in `.tmp`. Compose mounts the existing source read-only and creates the local backup and log directories.
+
+Prepare a sample source for the optional deletion demo below.
 
 ```bash
 base=/srv/docker-backup-demo/exclusions
-sudo install -d "$base/"{source,backups,logs}
+sudo install -d "$base/source"
 printf 'temporary demo file\n' | sudo tee "$base/source/remove-me.txt"
+```
+
+Start the service with `docker compose up -d --build`. To observe scoped deletion using the sample file, run the remaining commands.
+
+```bash
+base=/srv/docker-backup-demo/exclusions
 docker compose up -d --build
 docker compose exec backup backup --job application
 sudo rm -- "$base/source/remove-me.txt"
