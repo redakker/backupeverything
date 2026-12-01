@@ -1,0 +1,22 @@
+# External drive copy
+
+Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
+
+At 03:00 the `documents` job mirrors `source`, verifies an archive, and copies it to `/mnt/backup-ssd/docker-backup`. Compose binds the source read-only and binds `backups`, `archives`, `logs` and the external drive read-write. The local archive retains five versions and the drive retains ten.
+
+With the drive mounted at `/mnt/backup-ssd`, run these commands from this example directory. Create the marker only after verifying the filesystem is the intended drive.
+
+```bash
+base=/srv/docker-backup-demo/external-drive
+sudo install -d "$base/"{source,backups,archives,logs}
+findmnt --mountpoint /mnt/backup-ssd
+printf 'demo-backup-ssd-01\n' | sudo tee /mnt/backup-ssd/.docker-backup-drive
+printf 'Test document\n' | sudo tee "$base/source/example.txt"
+docker compose up -d --build
+docker compose exec backup backup --job documents
+sudo find /mnt/backup-ssd/docker-backup -name 'documents_*.tar.gz'
+```
+
+If the bind source is absent, Compose fails. If the mountpoint exists on the system disk without the drive marker, the copy fails, the primary archive stays available, and the job is partial. Recreate the service after mounting or replacing the drive so its bind points at the current filesystem.
+
+See the [main manual](../../README.md) for CLI exit codes, troubleshooting, and restore steps.

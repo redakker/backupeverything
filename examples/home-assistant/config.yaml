@@ -1,0 +1,15 @@
+name: home-assistant
+logging:
+  directory: /srv/docker-backup-demo/home-assistant/logs
+mqtt:
+  enabled: true
+  host: mqtt.example.net
+  topic: backup/demo
+  username_env: BACKUP_MQTT_USERNAME
+  password_env: BACKUP_MQTT_PASSWORD
+  qos: 1
+jobs:
+  - name: documents
+    schedule: "0 3 * * *"
+    sources: [/srv/docker-backup-demo/home-assistant/source]
+    destination: /srv/docker-backup-demo/home-assistant/backups/documents

@@ -1,0 +1,19 @@
+logging:
+  directory: /srv/docker-backup-demo/external-drive/logs
+jobs:
+  - name: documents
+    schedule: "0 3 * * *"
+    sources: [/srv/docker-backup-demo/external-drive/source]
+    destination: /srv/docker-backup-demo/external-drive/backups/documents
+    archive:
+      enabled: true
+      directory: /srv/docker-backup-demo/external-drive/archives/documents
+      retention_count: 5
+    copies:
+      - name: external-ssd
+        destination: /mnt/backup-ssd/docker-backup
+        required_mount: /mnt/backup-ssd
+        sentinel:
+          path: /mnt/backup-ssd/.docker-backup-drive
+          value: demo-backup-ssd-01
+        retention_count: 10

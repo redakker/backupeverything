@@ -1,0 +1,25 @@
+# Home Assistant monitoring
+
+Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
+
+The service backs up `source` daily at 03:00 and publishes its job and aggregate status to the existing MQTT broker. It keeps a mirror without archived versions. The source bind is read-only and `backups` and `logs` are writable.
+
+```bash
+base=/srv/docker-backup-demo/home-assistant
+sudo install -d "$base/"{source,backups,logs}
+printf 'Test document\n' | sudo tee "$base/source/example.txt"
+cp .env.example .env
+chmod 0600 .env
+```
+
+Set the broker hostname in `config.yaml` and fill in the broker credentials in `.env`. Configure Home Assistant to use that broker and merge the keys in [home-assistant.yaml](home-assistant.yaml) into your configuration. If `automation: !include automations.yaml` is already configured, append the two automation list entries to that file. Check the entity ID in the overdue automation, especially if Home Assistant added a suffix.
+
+```bash
+docker compose up -d --build
+docker compose exec backup backup --job documents
+sudo find "$base/backups/documents" -type f
+```
+
+Check the values in Home Assistant under **Developer Tools → States**. The alerts distinguish a failed or partial run, disk space, missing external mount, and unreachable SSH endpoint. The overdue check alerts when a complete success is more than 26 hours old, including when a job has never succeeded. Broker outages leave the disk backup operational.
+
+See the [main manual](../../README.md) for CLI exit codes, troubleshooting, and restore steps.

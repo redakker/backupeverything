@@ -1,0 +1,21 @@
+# Exclusions and mirror deletion
+
+Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
+
+The `application` job mirrors `source` into `backups/application/source` daily at 02:00. It excludes Git directories, the source-root cache subtree, and names ending in `.tmp`. The source is mounted read-only and the backups and logs are writable. No archive history or external service is needed.
+
+```bash
+base=/srv/docker-backup-demo/exclusions
+sudo install -d "$base/"{source,backups,logs}
+printf 'temporary demo file\n' | sudo tee "$base/source/remove-me.txt"
+docker compose up -d --build
+docker compose exec backup backup --job application
+sudo rm -- "$base/source/remove-me.txt"
+docker compose exec backup backup --job application --dry-run
+docker compose exec backup backup --job application
+sudo find "$base/backups/application" -type f
+```
+
+Only `remove-me.txt` in the matching mirror subtree is deleted. Set `sync.delete: false` to preserve it on the next synchronization. A missing source blocks synchronization and deletion. Check the exit status and log if rsync reports a partial transfer.
+
+See the [main manual](../../README.md) for CLI exit codes, troubleshooting, and restore steps.

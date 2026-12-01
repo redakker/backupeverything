@@ -1,0 +1,11 @@
+logging:
+  directory: /srv/docker-backup-demo/archives/logs
+jobs:
+  - name: documents
+    schedule: "0 3 * * *"
+    sources: [/srv/docker-backup-demo/archives/source]
+    destination: /srv/docker-backup-demo/archives/backups/documents
+    archive:
+      enabled: true
+      directory: /srv/docker-backup-demo/archives/archives/documents
+      retention_count: 5

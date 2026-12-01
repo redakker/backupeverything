@@ -1,0 +1,10 @@
+logging:
+  directory: /srv/docker-backup-demo/multiple-sources/logs
+jobs:
+  - name: mixed
+    schedule: "0 2 * * *"
+    sources:
+      - /srv/docker-backup-demo/multiple-sources/source/home/notes
+      - /srv/docker-backup-demo/multiple-sources/source/srv/photos
+    destination: /srv/docker-backup-demo/multiple-sources/backups/mixed
+    preserve_path: true

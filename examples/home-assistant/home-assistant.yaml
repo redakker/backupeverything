@@ -1,0 +1,79 @@
+# Merge these mqtt and automation keys with your existing configuration.
+mqtt:
+  sensor:
+    - name: Backup Documents Status
+      unique_id: backup_demo_documents_status
+      state_topic: backup/demo/jobs/documents
+      value_template: "{{ value_json.status }}"
+      json_attributes_topic: backup/demo/jobs/documents
+    - name: Backup Documents Last Success
+      unique_id: backup_demo_documents_last_success
+      state_topic: backup/demo/jobs/documents
+      device_class: timestamp
+      value_template: "{{ value_json.last_success_at or 'unknown' }}"
+    - name: Backup Documents Last Execution
+      unique_id: backup_demo_documents_last_execution
+      state_topic: backup/demo/jobs/documents
+      device_class: timestamp
+      value_template: "{{ value_json.finished_at or value_json.started_at or 'unknown' }}"
+    - name: Backup Documents Duration
+      unique_id: backup_demo_documents_duration
+      state_topic: backup/demo/jobs/documents
+      unit_of_measurement: s
+      value_template: "{{ value_json.duration_seconds }}"
+    - name: Backup Documents Archive Size
+      unique_id: backup_demo_documents_archive_size
+      state_topic: backup/demo/jobs/documents
+      unit_of_measurement: B
+      value_template: "{{ value_json.archive_size_bytes }}"
+    - name: Backup Documents Free Space
+      unique_id: backup_demo_documents_free_space
+      state_topic: backup/demo/jobs/documents
+      unit_of_measurement: B
+      value_template: "{{ value_json.free_space_bytes }}"
+    - name: Backup Global Status
+      unique_id: backup_demo_global_status
+      state_topic: backup/demo/status
+      value_template: "{{ value_json.status }}"
+      json_attributes_topic: backup/demo/status
+
+automation:
+  - id: backup_demo_failure
+    alias: Backup documents failed or partial
+    triggers:
+      - trigger: mqtt
+        topic: backup/demo/jobs/documents
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.payload_json.status in ['failed', 'partial'] }}"
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: backup_demo_failure
+          title: >
+            {% set codes = trigger.payload_json.errors | map(attribute='code') | list %}
+            {% if 'INSUFFICIENT_SPACE' in codes %}Backup disk space is low
+            {% elif 'MOUNT_NOT_AVAILABLE' in codes %}Backup drive is missing or has the wrong identity
+            {% elif 'REMOTE_UNREACHABLE' in codes %}Remote backup server is unreachable
+            {% else %}Backup {{ trigger.payload_json.status }}{% endif %}
+          message: >
+            {{ trigger.payload_json.job }} at {{ trigger.payload_json.finished_at }}.
+            {% for error in trigger.payload_json.errors %}
+            {{ error.code }} ({{ error.stage }}): {{ error.message }}
+            {% endfor %}
+  - id: backup_demo_overdue
+    alias: Daily documents backup is overdue
+    triggers:
+      - trigger: time_pattern
+        minutes: "15"
+    conditions:
+      - condition: template
+        value_template: >
+          {% set last = as_timestamp(states('sensor.backup_documents_last_success'), default=0) %}
+          {{ as_timestamp(now()) - last > 26 * 3600 }}
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: backup_demo_overdue
+          title: Documents backup is overdue
+          message: No complete successful documents backup has been reported in the past 26 hours.

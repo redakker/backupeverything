@@ -1,0 +1,17 @@
+logging:
+  directory: /srv/docker-backup-demo/remote-backup/logs
+jobs:
+  - name: documents
+    schedule: "0 3 * * *"
+    sources: [/srv/docker-backup-demo/remote-backup/source]
+    destination: /srv/docker-backup-demo/remote-backup/backups/documents
+    archive:
+      enabled: true
+      directory: /srv/docker-backup-demo/remote-backup/archives/documents
+      retention_count: 5
+    copies:
+      - name: offsite
+        destination: backup@backup-server:/srv/docker-backup/remote
+        connect_timeout_seconds: 10
+        transfer_timeout_seconds: 3600
+        retention_count: 14

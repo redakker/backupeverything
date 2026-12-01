@@ -1,0 +1,100 @@
+# Configuration reference. For a first run with the root Compose file, copy
+# examples/minimal/config.yaml to config.yaml. Extend Compose for extra paths.
+name: homelab
+timezone: Europe/Budapest
+
+scheduler:
+  parallel_jobs: false        # Allow independent jobs to execute together.
+
+logging:
+  directory: /srv/docker-backup-demo/logs
+  retention_days: 10         # 0 keeps all application logs.
+  level: info                # debug, info, warn, error
+
+mqtt:
+  enabled: false
+  host: mqtt.example.net
+  port: 1883                # Defaults to 8883 when TLS is enabled.
+  topic: backup/homelab
+  username_env: BACKUP_MQTT_USERNAME
+  password_env: BACKUP_MQTT_PASSWORD
+  # Alternative to the corresponding environment variables. Bind these host files read-only.
+  # username_file: /srv/docker-backup-secrets/mqtt-user
+  # password_file: /srv/docker-backup-secrets/mqtt-password
+  retain: true
+  qos: 1
+  timeout_seconds: 5
+  attempts: 2
+  tls:
+    enabled: false
+    # ca_file: /srv/docker-backup-secrets/broker-ca.pem
+
+defaults:
+  enabled: true
+  preserve_path: true
+  run_on_startup: false
+  exclude: []               # Lists are replaced when supplied by a job.
+  pre_commands: []
+  post_commands: []
+  copies: []
+  sync:
+    delete: false           # Directory contents only, scoped per source.
+    min_free_space_mb: 1024  # MiB, checked before each operation.
+    hardlinks: false
+    acls: false
+    xattrs: false
+  archive:
+    enabled: false
+    format: tar.gz
+    retention_count: 5     # 0 keeps all completed archives.
+    # directory: /srv/backup/archives/job-name
+    # min_free_space_mb: 1024
+    # required_mount: /mnt/archive-drive
+    # sentinel: {path: /mnt/archive-drive/.volume-id, value: archive-volume-01}
+
+jobs:
+  - name: documents
+    schedule: "0 * * * *"
+    sources:
+      - /srv/docker-backup-demo/source
+    destination: /srv/docker-backup-demo/backups/documents
+
+  - name: application
+    enabled: false          # Enable after setting up the mounts and SSH destination.
+    schedule: "0 3 * * *"
+    run_on_startup: false
+    preserve_path: false
+    sources:
+      - /srv/application
+      - path: /mnt/input-drive/reports
+        required_mount: /mnt/input-drive
+        sentinel: {path: /mnt/input-drive/.volume-id, value: input-drive-01}
+    destination: /mnt/mirror-drive/application
+    required_mount: /mnt/mirror-drive
+    sentinel: {path: /mnt/mirror-drive/.volume-id, value: mirror-drive-01}
+    exclude: [".git/", "/cache/***"]
+    sync:
+      delete: true
+    pre_commands:
+      - command: 'printf "Preparing application backup\n"'
+        timeout_seconds: 120
+        continue_on_error: false
+    post_commands:
+      - 'printf "Backup post-processing started\n"'
+    archive:
+      enabled: true
+      directory: /srv/archive/application
+      retention_count: 5
+      min_free_space_mb: 2048
+    copies:
+      - name: external
+        destination: /mnt/backup-ssd/application
+        required_mount: /mnt/backup-ssd
+        sentinel: {path: /mnt/backup-ssd/.volume-id, value: backup-ssd-01}
+        min_free_space_mb: 1024
+        retention_count: 10
+      - name: offsite
+        destination: backup@backup-server:/srv/backup/application
+        connect_timeout_seconds: 10
+        transfer_timeout_seconds: 3600
+        retention_count: 14

@@ -1,0 +1,54 @@
+services:
+  backup:
+    build:
+      context: ../..
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      TZ: ${TZ:-UTC}
+      HOST_ROOT: /host
+    volumes:
+      - type: bind
+        source: /srv/docker-backup-demo/external-drive/source
+        target: /host/srv/docker-backup-demo/external-drive/source
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/docker-backup-demo/external-drive/backups
+        target: /host/srv/docker-backup-demo/external-drive/backups
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/docker-backup-demo/external-drive/archives
+        target: /host/srv/docker-backup-demo/external-drive/archives
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/docker-backup-demo/external-drive/logs
+        target: /host/srv/docker-backup-demo/external-drive/logs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/backup-ssd
+        target: /host/mnt/backup-ssd
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config.yaml
+        target: /app/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: state
+        target: /app/state
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  state:

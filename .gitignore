@@ -1,0 +1,7 @@
+/config.yaml
+/.env
+/state/
+/ssh/
+examples/*/ssh/
+**/.env
+*.partial

@@ -1,0 +1,64 @@
+name: homelab
+timezone: Europe/Budapest
+logging:
+  directory: /srv/docker-backup-demo/homelab/logs
+  retention_days: 14
+mqtt:
+  enabled: true
+  host: mqtt.example.net
+  topic: backup/homelab
+  username_env: BACKUP_MQTT_USERNAME
+  password_env: BACKUP_MQTT_PASSWORD
+  tls:
+    enabled: true
+defaults:
+  sync:
+    min_free_space_mb: 2048
+  archive:
+    retention_count: 7
+
+jobs:
+  - name: documents
+    schedule: "*/30 * * * *"
+    sources: [/srv/docker-backup-demo/homelab/source/documents]
+    destination: /srv/docker-backup-demo/homelab/backups/documents
+  - name: application
+    schedule: "0 3 * * *"
+    sources: [/srv/docker-backup-demo/homelab/source/application]
+    destination: /srv/docker-backup-demo/homelab/backups/application
+    exclude: [".git/", "cache/", "*.tmp"]
+    sync:
+      delete: true
+    archive:
+      enabled: true
+      directory: /srv/docker-backup-demo/homelab/archives/application
+    copies:
+      - name: external
+        destination: /mnt/backup-ssd/homelab
+        required_mount: /mnt/backup-ssd
+        sentinel:
+          path: /mnt/backup-ssd/.docker-backup-drive
+          value: demo-backup-ssd-01
+        retention_count: 10
+      - name: offsite
+        destination: backup@backup-server:/srv/docker-backup/homelab
+        retention_count: 21
+  - name: database
+    schedule: "0 */2 * * *"
+    sources: [/srv/docker-backup-demo/homelab/exports/backup.sql]
+    destination: /srv/docker-backup-demo/homelab/backups/database
+    preserve_path: false
+    archive:
+      enabled: true
+      directory: /srv/docker-backup-demo/homelab/archives/database
+      retention_count: 12
+    pre_commands:
+      - command: |
+          docker exec -i mariadb sh -eu <<'SH'
+          tmp=$(mktemp /exports/.backup.XXXXXX)
+          trap 'rm -f -- "$tmp"' EXIT
+          mariadb-dump --defaults-extra-file=/run/secrets/backup.cnf \
+            --all-databases --single-transaction --quick --routines --events > "$tmp"
+          mv -f -- "$tmp" /exports/backup.sql
+          SH
+        timeout_seconds: 1800

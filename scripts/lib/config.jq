@@ -1,0 +1,222 @@
+def fail($field; $reason): error($field + ": " + $reason);
+def object($field; $keys):
+  if type != "object" then fail($field; "expected a mapping")
+  else (keys_unsorted - $keys) as $unknown
+  | if $unknown == [] then . else fail($field + "." + $unknown[0]; "unknown field") end end;
+def field($where; $key; check):
+  if has($key) then .[$key] |= check else . end;
+def check($field; condition; $reason): if condition then . else fail($field; $reason) end;
+def clean: type == "string" and length > 0 and (explode | all(. >= 32 and . != 127));
+def string($field): check($field; clean; "expected a nonempty string without control characters");
+def boolean($field): check($field; type == "boolean"; "expected a boolean");
+def integer($field; $min; $max):
+  check($field; type == "number" and floor == . and . >= $min and . <= $max;
+    "expected an integer from \($min) to \($max)");
+def schedule($field):
+  check($field; type == "string"; "expected a standard five-field cron expression")
+  | gsub("[ \t]+"; " ") | sub("^ "; "") | sub(" $"; "")
+  | check($field; clean and test(
+      "^[0-9*/,-]+ [0-9*/,-]+ [0-9*/,-]+ ([0-9*/,-]|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)+ ([0-9*/,-]|sun|mon|tue|wed|thu|fri|sat)+$";
+      "i"); "expected a standard five-field cron expression");
+def enum($field; $options):
+  check($field; IN($options[]); "expected one of: " + ($options | join(", ")));
+def identifier($field):
+  check($field; clean and test("^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$");
+    "use 1–63 ASCII letters, digits, underscores or hyphens, beginning with a letter or digit");
+def path($field):
+  check($field; clean and startswith("/") and (split("/") | all(. != "." and . != ".."));
+    "expected an absolute host path without . or .. segments")
+  | split("/") | map(select(length > 0)) | "/" + join("/");
+def data_path($field): path($field) | check($field; . != "/"; "the filesystem root is unsafe here");
+def env($field):
+  check($field; clean and test("^[A-Za-z_][A-Za-z0-9_]*$"); "expected an environment variable name");
+def list($field; item): check($field; type == "array"; "expected a list") | map(item);
+def within($path; $root): $root == "/" or $path == $root or ($path | startswith($root + "/"));
+def overlap($a; $b): within($a; $b) or within($b; $a);
+def duplicate($field):
+  group_by(.) | map(select(length > 1)) | if length > 0 then fail($field; "duplicate value " + .[0][0]) else empty end;
+
+def mount_fields($f):
+  field($f; "required_mount"; path($f + ".required_mount"))
+  | field($f; "sentinel"; object($f + ".sentinel"; ["path","value"])
+    | .path |= data_path($f + ".sentinel.path") | .value |= string($f + ".sentinel.value"));
+def mount_rules($f; $destination):
+  .required_mount as $mount | .sentinel.path as $marker
+  | check($f + ".required_mount"; $mount == null or within($destination; $mount);
+      "must contain the configured path")
+  | check($f + ".sentinel.path"; $marker == null or $mount == null or within($marker; $mount);
+      "must be inside required_mount");
+def source($f):
+  if type == "string" then {path: .} else . end
+  | object($f; ["path","required_mount","sentinel"])
+  | .path |= data_path($f + ".path")
+  | mount_fields($f) | mount_rules($f; .path);
+def hook($f):
+  if type == "string" then {command: .} else . end
+  | object($f; ["command","timeout_seconds","continue_on_error"])
+  | .command |= check($f + ".command"; type == "string" and length > 0 and (contains("\u0000") | not);
+      "expected nonempty shell text without NUL")
+  | field($f; "timeout_seconds"; integer($f + ".timeout_seconds"; 1; 86400))
+  | field($f; "continue_on_error"; boolean($f + ".continue_on_error"))
+  | {timeout_seconds:300,continue_on_error:false} + .;
+def copy($f):
+  object($f; ["name","destination","required_mount","sentinel","retention_count",
+               "min_free_space_mb","connect_timeout_seconds","transfer_timeout_seconds"])
+  | .name |= identifier($f + ".name")
+  | .destination |= string($f + ".destination")
+  | mount_fields($f)
+  | field($f; "retention_count"; integer($f + ".retention_count"; 0; 100000))
+  | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000))
+  | field($f; "connect_timeout_seconds"; integer($f + ".connect_timeout_seconds"; 1; 300))
+  | field($f; "transfer_timeout_seconds"; integer($f + ".transfer_timeout_seconds"; 1; 86400))
+  | if (.destination | startswith("/")) then
+      .destination |= data_path($f + ".destination")
+      | check($f; (has("connect_timeout_seconds") or has("transfer_timeout_seconds")) | not;
+          "SSH timeouts apply only to remote copies")
+      | mount_rules($f; .destination)
+    else
+      check($f + ".destination";
+        .destination | test("^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:/[A-Za-z0-9_./-]+$");
+        "expected user@host:/absolute/path using shell-safe ASCII path characters")
+      | check($f; (has("required_mount") or has("sentinel")) | not; "mount checks apply only to local copies")
+      | (.destination | split(":")) as $remote
+      | .destination = ($remote[0] + ":" + ($remote[1] | data_path($f + ".destination")))
+      | {connect_timeout_seconds:10,transfer_timeout_seconds:3600} + .
+    end
+  | {retention_count:5} + .;
+def sync($f):
+  object($f; ["delete","min_free_space_mb","hardlinks","acls","xattrs"])
+  | field($f; "delete"; boolean($f + ".delete"))
+  | field($f; "hardlinks"; boolean($f + ".hardlinks"))
+  | field($f; "acls"; boolean($f + ".acls"))
+  | field($f; "xattrs"; boolean($f + ".xattrs"))
+  | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000));
+def archive($f):
+  object($f; ["enabled","directory","format","retention_count","min_free_space_mb","required_mount","sentinel"])
+  | field($f; "enabled"; boolean($f + ".enabled"))
+  | field($f; "directory"; data_path($f + ".directory"))
+  | field($f; "format"; enum($f + ".format"; ["tar.gz"]))
+  | field($f; "retention_count"; integer($f + ".retention_count"; 0; 100000))
+  | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000))
+  | mount_fields($f);
+def job_fields:
+  ["enabled","preserve_path","run_on_startup","sync","archive","exclude","pre_commands","post_commands",
+   "copies","required_mount","sentinel"];
+def options($f):
+  field($f; "enabled"; boolean($f + ".enabled"))
+  | field($f; "preserve_path"; boolean($f + ".preserve_path"))
+  | field($f; "run_on_startup"; boolean($f + ".run_on_startup"))
+  | field($f; "sync"; sync($f + ".sync"))
+  | field($f; "archive"; archive($f + ".archive"))
+  | field($f; "exclude"; list($f + ".exclude"; string($f + ".exclude[]")))
+  | field($f; "pre_commands"; list($f + ".pre_commands"; hook($f + ".pre_commands[]")))
+  | field($f; "post_commands"; list($f + ".post_commands"; hook($f + ".post_commands[]")))
+  | field($f; "copies"; list($f + ".copies"; copy($f + ".copies[]")))
+  | mount_fields($f);
+
+def job($defaults):
+  ("jobs[" + (if type == "object" and (.name | clean) then .name else "?" end) + "]") as $f
+  | object($f; job_fields + ["name","schedule","sources","destination"])
+  | .name |= identifier($f + ".name")
+  | .schedule |= schedule($f + ".schedule")
+  | .sources |= (list($f + ".sources"; source($f + ".sources[]"))
+                 | check($f + ".sources"; length > 0; "at least one source is required"))
+  | .destination |= data_path($f + ".destination")
+  | options($f) | $defaults * .
+  | . as $job
+  | .sources |= map(. + {target: (if $job.preserve_path then .path[1:] else (.path | split("/") | last) end)})
+  | .sources as $sources
+  | ([.sources[].target] | duplicate($f + ".sources")) // .
+  | ([.copies[].name] | duplicate($f + ".copies")) // .
+  | check($f + ".sources"; all(range(0; $sources|length); . as $i |
+      all(range($i+1; $sources|length); overlap($sources[$i].path; $sources[.].path) | not));
+      "source paths overlap")
+  | mount_rules($f; .destination)
+  | check($f + ".copies"; .archive.enabled or (.copies | length) == 0; "copies require archive.enabled")
+  | if .archive.enabled then
+      .archive |= (.directory //= ($job.destination + ".archives/" + $job.name)
+                   | .min_free_space_mb //= $job.sync.min_free_space_mb
+                   | mount_rules($f + ".archive"; .directory))
+      | .copies |= map(.min_free_space_mb //= $job.sync.min_free_space_mb)
+    else . end;
+
+def mqtt:
+  object("mqtt"; ["enabled","host","port","username_env","password_env","username_file","password_file",
+                  "topic","retain","qos","timeout_seconds","attempts","tls"])
+  | field("mqtt"; "enabled"; boolean("mqtt.enabled"))
+  | field("mqtt"; "host"; check("mqtt.host"; clean and test("^[A-Za-z0-9_:][A-Za-z0-9_.:-]*$"); "invalid broker hostname or IP address"))
+  | field("mqtt"; "port"; integer("mqtt.port"; 1; 65535))
+  | field("mqtt"; "username_env"; env("mqtt.username_env"))
+  | field("mqtt"; "password_env"; env("mqtt.password_env"))
+  | field("mqtt"; "username_file"; data_path("mqtt.username_file"))
+  | field("mqtt"; "password_file"; data_path("mqtt.password_file"))
+  | field("mqtt"; "topic"; check("mqtt.topic"; clean and (test("[+#]|/$") | not); "invalid MQTT topic prefix"))
+  | field("mqtt"; "retain"; boolean("mqtt.retain"))
+  | field("mqtt"; "qos"; integer("mqtt.qos"; 0; 2))
+  | field("mqtt"; "timeout_seconds"; integer("mqtt.timeout_seconds"; 1; 60))
+  | field("mqtt"; "attempts"; integer("mqtt.attempts"; 1; 5))
+  | field("mqtt"; "tls"; object("mqtt.tls"; ["enabled","ca_file"])
+    | field("mqtt.tls"; "enabled"; boolean("mqtt.tls.enabled"))
+    | field("mqtt.tls"; "ca_file"; data_path("mqtt.tls.ca_file")))
+  | ({enabled:false,retain:true,qos:1,timeout_seconds:5,attempts:2,tls:{enabled:false}} * .)
+  | .port //= (if .tls.enabled then 8883 else 1883 end)
+  | check("mqtt.host"; (.enabled | not) or has("host"); "required when MQTT is enabled")
+  | check("mqtt.username_env"; (has("username_env") and has("username_file")) | not; "choose one username source")
+  | check("mqtt.password_env"; (has("password_env") and has("password_file")) | not; "choose one password source")
+  | check("mqtt.password_env"; (has("password_env") or has("password_file") | not) or
+          has("username_env") or has("username_file"); "password authentication requires a username")
+  | check("mqtt.port"; .port != 8883 or .tls.enabled; "port 8883 requires mqtt.tls.enabled")
+  | check("mqtt.tls.ca_file"; .tls.enabled or (.tls | has("ca_file") | not); "requires mqtt.tls.enabled");
+
+def local_write($job; $field; $path): {job:$job,field:$field,path:$path,write:true};
+def paths:
+  [.jobs[] | .name as $job |
+    local_write($job; "destination"; .destination),
+    (if .archive.enabled then local_write($job; "archive.directory"; .archive.directory) else empty end),
+    (.copies[] | local_write($job; ("copies[" + .name + "].destination"); .destination)),
+    (.sources[] | {job:$job,field:"sources",path:.path,write:false}),
+    ([.sentinel.path, .archive.sentinel.path, .copies[].sentinel.path, .sources[].sentinel.path][] |
+      select(. != null) | {job:$job,field:"sentinel.path",path:.,write:false})
+  ] + [local_write(""; "logging.directory"; .logging.directory)];
+def validate_conflicts:
+  paths as $paths
+  | reduce range(0; $paths|length) as $i (.;
+      reduce range($i+1; $paths|length) as $j (.;
+        $paths[$i] as $a | $paths[$j] as $b
+        | ($a.path | split(":")[0]) as $a_host | ($b.path | split(":")[0]) as $b_host
+        | if ($a.write or $b.write)
+             and (if ($a.path | startswith("/")) and ($b.path | startswith("/"))
+                  then overlap($a.path; $b.path)
+                  elif $a_host == $b_host then overlap(($a.path | split(":")[1]); ($b.path | split(":")[1]))
+                  else false end)
+          then fail(($a.job + " " + $a.field); $a.path + " overlaps " + $b.job + " " + $b.field + " " + $b.path)
+          else . end));
+
+check("configuration"; length == 1; "expected exactly one YAML document") | .[0]
+| object("configuration"; ["name","timezone","scheduler","logging","mqtt","defaults","jobs"])
+| field("configuration"; "name"; identifier("name"))
+| field("configuration"; "timezone";
+    check("timezone"; clean and test("^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$"); "expected an IANA timezone name"))
+| field("configuration"; "scheduler"; object("scheduler"; ["parallel_jobs"])
+  | field("scheduler"; "parallel_jobs"; boolean("scheduler.parallel_jobs")))
+| field("configuration"; "logging"; object("logging"; ["directory","retention_days","level"])
+  | field("logging"; "directory"; data_path("logging.directory"))
+  | field("logging"; "retention_days"; integer("logging.retention_days"; 0; 36500))
+  | field("logging"; "level"; if type == "string" then ascii_downcase else . end
+    | enum("logging.level"; ["debug","info","warn","error"])))
+| field("configuration"; "defaults"; object("defaults"; job_fields) | options("defaults"))
+| ({
+    name:"docker-backup",scheduler:{parallel_jobs:false},
+    logging:{directory:"/var/log/backup",retention_days:10,level:"info"},mqtt:{},
+    defaults:{enabled:true,preserve_path:true,run_on_startup:false,exclude:[],pre_commands:[],post_commands:[],copies:[],
+              sync:{delete:false,min_free_space_mb:1024,hardlinks:false,acls:false,xattrs:false},
+              archive:{enabled:false,format:"tar.gz",retention_count:5}}
+  } * .)
+| .timezone //= (if $tz == "" then "UTC" else $tz end)
+| . as $root
+| .mqtt |= (mqtt | .topic //= ("/backup/" + $root.name))
+| .jobs |= (list("jobs"; job($root.defaults)) | check("jobs"; length > 0; "at least one job is required"))
+| ([.jobs[].name] | duplicate("jobs.name")) // .
+| validate_conflicts
+| . + {paths:paths}
+| del(.defaults)

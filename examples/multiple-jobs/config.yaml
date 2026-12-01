@@ -1,0 +1,15 @@
+logging:
+  directory: /srv/docker-backup-demo/multiple-jobs/logs
+jobs:
+  - name: documents
+    schedule: "*/30 * * * *"
+    sources: [/srv/docker-backup-demo/multiple-jobs/source/documents]
+    destination: /srv/docker-backup-demo/multiple-jobs/backups/documents
+  - name: application
+    schedule: "0 */2 * * *"
+    sources: [/srv/docker-backup-demo/multiple-jobs/source/application]
+    destination: /srv/docker-backup-demo/multiple-jobs/backups/application
+  - name: system-config
+    schedule: "0 4 * * 0"
+    sources: [/srv/docker-backup-demo/multiple-jobs/source/system-config]
+    destination: /srv/docker-backup-demo/multiple-jobs/backups/system

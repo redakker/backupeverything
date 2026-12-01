@@ -1,0 +1,37 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build runtime and test images
+        run: |
+          docker build --load -t docker-backup:local .
+          docker build --load --target test -t docker-backup:test .
+      - name: ShellCheck and configuration validation
+        run: docker run --rm -v "$PWD:/repo:ro" docker-backup:test bash /repo/tests/check.sh
+      - name: Validate Compose files
+        run: |
+          cp examples/minimal/config.yaml config.yaml
+          docker compose config --quiet
+          for compose in examples/*/docker-compose.yaml; do
+            directory="$(dirname "$compose")"
+            cp "$directory/.env.example" "$directory/.env"
+            docker compose -f "$compose" config --quiet
+          done
+      - name: Unit and service integration tests
+        run: docker run --rm docker-backup:test
+      - name: Docker integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bats
+          bats --print-output-on-failure tests/docker

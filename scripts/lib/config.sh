@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+
+config_error() { printf 'CONFIG_INVALID: %s\n' "$*" >&2; }
+
+load_config() {
+    local file=$1 json rows name schedule tool target
+    for tool in yq jq supercronic; do
+        command -v "$tool" >/dev/null || { config_error "required executable is missing: $tool"; return 2; }
+    done
+    [[ -f $file && -r $file ]] || { config_error "cannot read $file"; return 2; }
+    json=$(yq -N -o=json -I=0 '{"data": ., "keys": [.. | select(tag == "!!map") | keys]}' -- "$file" |
+        jq -c '(first(.keys[] | group_by(.)[] | select(length > 1) | .[0]) // null) as $duplicate |
+            if $duplicate != null then error("duplicate YAML key: " + ($duplicate|tostring)) else .data end') ||
+        { config_error "invalid YAML in $file"; return 2; }
+    CONFIG=$(jq -ces --arg tz "${TZ:-}" -f "$LIB/config.jq" <<< "$json") ||
+        { config_error "validation failed for $file"; return 2; }
+    target=$(jq -r '.timezone' <<< "$CONFIG") || return 2
+    [[ -f /usr/share/zoneinfo/$target && $target != posix/* && $target != right/* && $target != localtime ]] ||
+        { config_error "timezone: unknown IANA timezone $target"; return 2; }
+    export TZ=$target
+    rows=$(jq -r '.jobs[] | [.name,.schedule] | @tsv' <<< "$CONFIG") || return 2
+    while IFS=$'\t' read -r name schedule; do
+        if ! supercronic -test /dev/stdin <<< "$schedule true" >/dev/null 2>&1; then
+            config_error "jobs[$name].schedule: invalid cron expression '$schedule'"
+            return 2
+        fi
+    done <<< "$rows"
+}
+
+check_dependencies() {
+    local tool
+    for tool in rsync tar gzip ssh findmnt flock realpath timeout setsid pkill df stat mktemp sha256sum; do
+        command -v "$tool" >/dev/null || { config_error "required executable is missing: $tool"; return 2; }
+    done
+    if [[ $(jq -r '.mqtt.enabled' <<< "$CONFIG") == true ]] && ! command -v mosquitto_pub >/dev/null; then
+        config_error 'mqtt.enabled requires mosquitto_pub'
+        return 2
+    fi
+}
+
+use_snapshot() {
+    CONFIG=$(jq -ce 'select(.jobs | type == "array")' "$RUN_DIR/config.json") ||
+        { config_error "cannot read validated configuration snapshot"; return 2; }
+    export TZ
+    TZ=$(jq -r '.timezone' <<< "$CONFIG")
+}
+
+configure_runtime() {
+    local tool
+    for tool in jq realpath; do
+        command -v "$tool" >/dev/null || { config_error "required executable is missing: $tool"; return 2; }
+    done
+    # An explicitly empty HOST_ROOT means native Linux paths.
+    HOST_ROOT=${HOST_ROOT-/host}
+    if [[ $HOST_ROOT == / ]]; then
+        config_error 'set HOST_ROOT to an empty string for native Linux paths'
+        return 2
+    fi
+    HOST_ROOT=${HOST_ROOT%/}
+    STATE_DIR=${BACKUP_STATE_DIR:-/app/state}
+    RUN_DIR=${BACKUP_RUN_DIR:-/app/run}
+    if [[ -n $HOST_ROOT && $HOST_ROOT != /* ]]; then
+        config_error 'HOST_ROOT must be empty or an absolute directory other than /'
+        return 2
+    fi
+    local path
+    for path in "${HOST_ROOT:-/}" "$STATE_DIR" "$RUN_DIR"; do
+        if [[ $path != /* || $(realpath -ms -- "$path") != "$path" ||
+            $(realpath -m -- "$path") != "$path" ]]; then
+            config_error "runtime path must be canonical and contain no symlinks: $path"
+            return 2
+        fi
+    done
+    if [[ $STATE_DIR == / || $RUN_DIR == / ]] ||
+        path_overlap "$STATE_DIR" "$RUN_DIR" ||
+        { [[ -n $HOST_ROOT ]] && { path_overlap "$STATE_DIR" "$HOST_ROOT" || path_overlap "$RUN_DIR" "$HOST_ROOT"; }; }; then
+        config_error 'state, scheduler runtime and HOST_ROOT must use separate directories'
+        return 2
+    fi
+}
+
+initialize_state() {
+    local dir
+    for dir in "$STATE_DIR" "$STATE_DIR/locks" "$STATE_DIR/jobs"; do
+        if [[ -L $dir ]] || ! mkdir -p -- "$dir" || [[ ! -O $dir || ! -w $dir ]] || ! chmod 0700 -- "$dir"; then
+            config_error "cannot initialize private state directory $dir"
+            return 2
+        fi
+    done
+}
+
+check_runtime_placement() {
+    local paths path mapped protected identity protected_identity
+    paths=$(jq -r '.paths[].path | select(startswith("/"))' <<< "$CONFIG") || return 2
+    for protected in "$CONFIG_INPUT" "$RUN_DIR" "$STATE_DIR"; do
+        protected_identity=$(HOST_ROOT='' mount_identity "$protected") || protected_identity=
+        while IFS= read -r path; do
+            mapped=$(host_path "$path")
+            if path_overlap "$mapped" "$protected"; then
+                config_error "backup path $path overlaps protected application path $protected"
+                return 2
+            fi
+            [[ -n $protected_identity ]] || continue
+            identity=$(mount_identity "$mapped") || continue
+            if [[ ${identity%%$'\t'*} == "${protected_identity%%$'\t'*}" ]] &&
+                path_overlap "${identity#*$'\t'}" "${protected_identity#*$'\t'}"; then
+                config_error "backup path $path aliases protected application path $protected"
+                return 2
+            fi
+        done <<< "$paths"
+    done
+}
+
+scheduler_alive() {
+    local pid process
+    [[ -f $RUN_DIR/scheduler.pid && -f $RUN_DIR/config.json && -s $RUN_DIR/crontab ]] || return 1
+    read -r pid < "$RUN_DIR/scheduler.pid" || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ && $pid != "$$" ]] || return 1
+    kill -0 "$pid" 2>/dev/null && read -r process < "/proc/$pid/comm" && [[ $process == supercronic ]]
+}

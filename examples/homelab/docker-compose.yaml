@@ -1,0 +1,72 @@
+services:
+  backup:
+    build:
+      context: ../..
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+    env_file: .env
+    environment:
+      TZ: ${TZ:-UTC}
+      HOST_ROOT: /host
+    volumes:
+      - type: bind
+        source: /srv/docker-backup-demo/homelab/source
+        target: /host/srv/docker-backup-demo/homelab/source
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/docker-backup-demo/homelab/exports
+        target: /host/srv/docker-backup-demo/homelab/exports
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/docker-backup-demo/homelab/backups
+        target: /host/srv/docker-backup-demo/homelab/backups
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/docker-backup-demo/homelab/archives
+        target: /host/srv/docker-backup-demo/homelab/archives
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/docker-backup-demo/homelab/logs
+        target: /host/srv/docker-backup-demo/homelab/logs
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/backup-ssd
+        target: /host/mnt/backup-ssd
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config.yaml
+        target: /app/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./ssh
+        target: /root/.ssh
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        bind:
+          create_host_path: false
+      - type: volume
+        source: state
+        target: /app/state
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  state:

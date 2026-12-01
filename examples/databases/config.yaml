@@ -1,0 +1,73 @@
+logging:
+  directory: /srv/docker-backup-demo/databases/logs
+defaults:
+  archive:
+    enabled: true
+    retention_count: 7
+  preserve_path: false
+
+jobs:
+  - name: mariadb
+    schedule: "0 2 * * *"
+    sources: [/srv/docker-backup-demo/databases/exports/mariadb/backup.sql]
+    destination: /srv/docker-backup-demo/databases/backups/mariadb
+    archive:
+      directory: /srv/docker-backup-demo/databases/archives/mariadb
+    pre_commands:
+      - command: |
+          docker exec -i mariadb sh -eu <<'SH'
+          tmp=$(mktemp /exports/.backup.XXXXXX)
+          trap 'rm -f -- "$tmp"' EXIT
+          mariadb-dump --defaults-extra-file=/run/secrets/backup.cnf \
+            --all-databases --single-transaction --quick --routines --events > "$tmp"
+          mv -f -- "$tmp" /exports/backup.sql
+          SH
+        timeout_seconds: 1800
+  - name: mysql
+    schedule: "15 2 * * *"
+    sources: [/srv/docker-backup-demo/databases/exports/mysql/backup.sql]
+    destination: /srv/docker-backup-demo/databases/backups/mysql
+    archive:
+      directory: /srv/docker-backup-demo/databases/archives/mysql
+    pre_commands:
+      - command: |
+          docker exec -i mysql sh -eu <<'SH'
+          tmp=$(mktemp /exports/.backup.XXXXXX)
+          trap 'rm -f -- "$tmp"' EXIT
+          mysqldump --defaults-extra-file=/run/secrets/backup.cnf \
+            --all-databases --single-transaction --quick --routines --events --no-tablespaces > "$tmp"
+          mv -f -- "$tmp" /exports/backup.sql
+          SH
+        timeout_seconds: 1800
+  - name: postgres
+    schedule: "30 2 * * *"
+    sources: [/srv/docker-backup-demo/databases/exports/postgres/backup.sql]
+    destination: /srv/docker-backup-demo/databases/backups/postgres
+    archive:
+      directory: /srv/docker-backup-demo/databases/archives/postgres
+    pre_commands:
+      - command: |
+          docker exec -i --user postgres postgres sh -eu <<'SH'
+          tmp=$(mktemp /exports/.backup.XXXXXX)
+          trap 'rm -f -- "$tmp"' EXIT
+          user=${POSTGRES_USER:-postgres}
+          database=${POSTGRES_DB:-$user}
+          pg_dump --no-password -U "$user" --dbname "$database" > "$tmp"
+          mv -f -- "$tmp" /exports/backup.sql
+          SH
+        timeout_seconds: 1800
+  - name: sqlite
+    schedule: "45 2 * * *"
+    sources: [/srv/docker-backup-demo/databases/exports/sqlite/backup.sql]
+    destination: /srv/docker-backup-demo/databases/backups/sqlite
+    archive:
+      directory: /srv/docker-backup-demo/databases/archives/sqlite
+    pre_commands:
+      - |
+        docker exec -i application sh -eu <<'SH'
+        test -f /db/application.db
+        tmp=$(mktemp /exports/.backup.XXXXXX)
+        trap 'rm -f -- "$tmp"' EXIT
+        sqlite3 -batch -bail /db/application.db .dump > "$tmp"
+        mv -f -- "$tmp" /exports/backup.sql
+        SH
