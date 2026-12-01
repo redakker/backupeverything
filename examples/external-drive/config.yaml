@@ -5,13 +5,16 @@ jobs:
     schedule: "0 3 * * *"
     sources: [/srv/docker-backup-demo/external-drive/source]
     destination: /srv/docker-backup-demo/external-drive/backups/documents
+    force: true
     archive:
       enabled: true
       directory: /srv/docker-backup-demo/external-drive/archives/documents
+      force: true
       retention_count: 5
     copies:
       - name: external-ssd
         destination: /mnt/backup-ssd/docker-backup
+        force: true
         required_mount: /mnt/backup-ssd
         sentinel:
           path: /mnt/backup-ssd/.docker-backup-drive

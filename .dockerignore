@@ -1,7 +1,7 @@
-.git
-.env
-config.yaml
-state
-ssh
-examples
-*.md
+# Neither local source data nor backup output belongs in the build context.
+*
+!Dockerfile
+!scripts/
+!scripts/**
+!tests/
+!tests/**

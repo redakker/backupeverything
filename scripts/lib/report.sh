@@ -19,10 +19,22 @@ make_run_id() {
         printf '%s_%s\n' "$(date '+%Y-%m-%d_%H-%M-%S_%s%N')" "$entropy"
 }
 
+log_directory() {
+    local configured
+    configured=$(jq -r '.logging.directory // empty' <<< "$CONFIG") || return 1
+    if [[ -z $configured ]]; then
+        directory=$STATE_DIR/logs
+        [[ ! -L $directory ]] || { fs_error INTERNAL_ERROR "symbolic link in state log directory: $directory"; return 1; }
+    else
+        directory=$(host_path "$configured")
+        inspect_path "$directory" write && reject_nested_mounts "$directory" || return 1
+        [[ -d $directory ]] || { fs_error DESTINATION_NOT_FOUND "configured log directory does not exist: $directory"; return 1; }
+    fi
+}
+
 open_log() {
     local directory
-    directory=$(host_path "$(jq -r '.logging.directory' <<< "$CONFIG")") || return 1
-    inspect_path "$directory" write && reject_nested_mounts "$directory" && make_destination "$directory" || return 1
+    log_directory || return 1
     BACKUP_LOG_FILE=$directory/${JOB_NAME}_$RUN_ID.log
     if ! (set -o noclobber; : > "$BACKUP_LOG_FILE") || ! { exec 7>>"$BACKUP_LOG_FILE"; } || ! flock -n 7; then
         BACKUP_LOG_FILE=
@@ -37,8 +49,7 @@ clean_logs() (
     local pattern="^[A-Za-z0-9][A-Za-z0-9_-]{0,62}_${run_id_pattern}\.log$"
     days=$(jq -r '.logging.retention_days' <<< "$CONFIG") || return 1
     (( days > 0 )) || return 0
-    directory=$(host_path "$(jq -r '.logging.directory' <<< "$CONFIG")") || return 1
-    if ! { read_mount_table && inspect_path "$directory" write && reject_nested_mounts "$directory" && check_mount_aliases; }; then
+    if ! { read_mount_table && log_directory && check_mount_aliases; }; then
         log WARN "Log cleanup unavailable: ${FS_MESSAGE:-cannot read mount table}"
         return 1
     fi

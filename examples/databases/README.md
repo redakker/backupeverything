@@ -2,7 +2,7 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-The four jobs export MariaDB at 02:00, MySQL at 02:15, PostgreSQL at 02:30, and SQLite at 02:45. Each writes one `backup.sql` mirror and keeps seven completed archives. Compose creates the writable `backups`, `archives`, and `logs` directories and mounts the Docker socket for `docker exec`. Prepare the read-only export bind before startup so the application containers have a place to write their dumps.
+The four jobs export MariaDB at 02:00, MySQL at 02:15, PostgreSQL at 02:30, and SQLite at 02:45. Each writes one `backup.sql` mirror and keeps seven completed archives. The example uses the Docker socket for `docker exec`. Prepare the read-only export bind before startup so the application containers have a place to write their dumps.
 
 ```bash
 base=/srv/docker-backup-demo/databases
@@ -21,6 +21,7 @@ Configure the existing application containers with these bind mounts before depl
 Grant each export directory to the account that writes inside that container. For PostgreSQL use the numeric identity from `docker exec postgres id postgres`. MariaDB and MySQL option files use a `[client]` section with `user` and `password` obtained from the deployment's secret store. Use accounts with the required dump privileges.
 
 ```bash
+sudo install -d "/srv/docker-backup-demo/databases/"{backups,archives,logs}
 docker compose up -d --build
 docker compose exec backup backup --job mariadb
 docker compose exec backup backup --all

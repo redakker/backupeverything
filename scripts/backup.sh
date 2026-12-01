@@ -22,7 +22,7 @@ usage() {
 Usage: backup [--config FILE] ACTION [--dry-run]
 
 Actions
-  --validate     Validate the YAML and all job schedules.
+  --validate     Validate the configuration and all job schedules.
   --list-jobs    List jobs and their latest known execution status.
   --job NAME     Run one enabled job.
   --all          Run all enabled jobs and continue after independent failures.

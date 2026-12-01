@@ -26,17 +26,17 @@ services:
         source: /srv/docker-backup-demo/homelab/backups
         target: /host/srv/docker-backup-demo/homelab/backups
         bind:
-          create_host_path: true
+          create_host_path: false
       - type: bind
         source: /srv/docker-backup-demo/homelab/archives
         target: /host/srv/docker-backup-demo/homelab/archives
         bind:
-          create_host_path: true
+          create_host_path: false
       - type: bind
         source: /srv/docker-backup-demo/homelab/logs
         target: /host/srv/docker-backup-demo/homelab/logs
         bind:
-          create_host_path: true
+          create_host_path: false
       - type: bind
         source: /mnt/backup-ssd
         target: /host/mnt/backup-ssd

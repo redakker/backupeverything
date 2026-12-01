@@ -13,6 +13,19 @@ teardown() { teardown_fixture; }
     [[ $output == *'enabled=true'*'status=never_run'* ]]
 }
 
+@test "force requires a boolean and is unavailable for sources" {
+    cp "$BACKUP_CONFIG" "$TEST_ROOT/original"
+    yq -i '.jobs[0].force = "true"' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *'jobs[documents].force: expected a boolean'* ]]
+    cp "$TEST_ROOT/original" "$BACKUP_CONFIG"
+    yq -i '.jobs[0].sources[0] = {"path":.jobs[0].sources[0],"force":true}' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *'.sources[].force: unknown field'* ]]
+}
+
 @test "defaults deep-merge nested settings and replace lists" {
     yq -i '.defaults.sync.hardlinks = true | .defaults.exclude = ["*.bak"] |
         .jobs[0].sync.delete = true | .jobs[0].exclude = []' "$BACKUP_CONFIG"

@@ -19,12 +19,12 @@ services:
         source: /srv/docker-backup-demo/multiple-sources/backups
         target: /host/srv/docker-backup-demo/multiple-sources/backups
         bind:
-          create_host_path: true
+          create_host_path: false
       - type: bind
         source: /srv/docker-backup-demo/multiple-sources/logs
         target: /host/srv/docker-backup-demo/multiple-sources/logs
         bind:
-          create_host_path: true
+          create_host_path: false
       - type: bind
         source: ./config.yaml
         target: /app/config.yaml

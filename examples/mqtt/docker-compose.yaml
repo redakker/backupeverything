@@ -20,12 +20,12 @@ services:
         source: /srv/docker-backup-demo/mqtt/backups
         target: /host/srv/docker-backup-demo/mqtt/backups
         bind:
-          create_host_path: true
+          create_host_path: false
       - type: bind
         source: /srv/docker-backup-demo/mqtt/logs
         target: /host/srv/docker-backup-demo/mqtt/logs
         bind:
-          create_host_path: true
+          create_host_path: false
       - type: bind
         source: ./config.yaml
         target: /app/config.yaml

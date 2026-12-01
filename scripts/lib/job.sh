@@ -135,6 +135,7 @@ execute_backup() {
     # Hooks can create source dumps or change mounts. Inspect every source before any rsync.
     read_job_mounts && validate_primary || return 1
     validate_sources || { record_fs_error sources; return 1; }
+    prepare_destination "$MIRROR" "$JOB" || { record_fs_error sync; return 1; }
     sync_sources apply || return 1
     if [[ -n $ARCHIVE_DIR ]]; then
         create_archive || return 1

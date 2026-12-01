@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Simplified first startup to `docker compose up -d --build` after configuring the source and output binds.
-- Enabled Compose creation of ordinary local output directories. Source, configuration, credential, and filesystem identity binds still require existing paths.
+- Use `config.yaml` for backup settings. The default Compose mount starts at the host root and can be narrowed with `BACKUP_HOST_ROOT` in `.env`.
+- Require explicit `force: true` to create a missing local destination. Sources and configured log directories must already exist. Default logs live in the state volume.
 
 ## 0.1.0
 

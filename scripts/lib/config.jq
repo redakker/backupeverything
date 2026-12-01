@@ -60,10 +60,11 @@ def hook($f):
   | field($f; "continue_on_error"; boolean($f + ".continue_on_error"))
   | {timeout_seconds:300,continue_on_error:false} + .;
 def copy($f):
-  object($f; ["name","destination","required_mount","sentinel","retention_count",
+  object($f; ["name","destination","force","required_mount","sentinel","retention_count",
                "min_free_space_mb","connect_timeout_seconds","transfer_timeout_seconds"])
   | .name |= identifier($f + ".name")
   | .destination |= string($f + ".destination")
+  | field($f; "force"; boolean($f + ".force"))
   | mount_fields($f)
   | field($f; "retention_count"; integer($f + ".retention_count"; 0; 100000))
   | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000))
@@ -79,6 +80,7 @@ def copy($f):
         .destination | test("^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:/[A-Za-z0-9_./-]+$");
         "expected user@host:/absolute/path using shell-safe ASCII path characters")
       | check($f; (has("required_mount") or has("sentinel")) | not; "mount checks apply only to local copies")
+      | check($f + ".force"; has("force") | not; "destination creation applies only to local copies")
       | (.destination | split(":")) as $remote
       | .destination = ($remote[0] + ":" + ($remote[1] | data_path($f + ".destination")))
       | {connect_timeout_seconds:10,transfer_timeout_seconds:3600} + .
@@ -92,9 +94,10 @@ def sync($f):
   | field($f; "xattrs"; boolean($f + ".xattrs"))
   | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000));
 def archive($f):
-  object($f; ["enabled","directory","format","retention_count","min_free_space_mb","required_mount","sentinel"])
+  object($f; ["enabled","directory","force","format","retention_count","min_free_space_mb","required_mount","sentinel"])
   | field($f; "enabled"; boolean($f + ".enabled"))
   | field($f; "directory"; data_path($f + ".directory"))
+  | field($f; "force"; boolean($f + ".force"))
   | field($f; "format"; enum($f + ".format"; ["tar.gz"]))
   | field($f; "retention_count"; integer($f + ".retention_count"; 0; 100000))
   | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000))
@@ -116,12 +119,13 @@ def options($f):
 
 def job($defaults):
   ("jobs[" + (if type == "object" and (.name | clean) then .name else "?" end) + "]") as $f
-  | object($f; job_fields + ["name","schedule","sources","destination"])
+  | object($f; job_fields + ["name","schedule","sources","destination","force"])
   | .name |= identifier($f + ".name")
   | .schedule |= schedule($f + ".schedule")
   | .sources |= (list($f + ".sources"; source($f + ".sources[]"))
                  | check($f + ".sources"; length > 0; "at least one source is required"))
   | .destination |= data_path($f + ".destination")
+  | field($f; "force"; boolean($f + ".force"))
   | options($f) | $defaults * .
   | . as $job
   | .sources |= map(. + {target: (if $job.preserve_path then .path[1:] else (.path | split("/") | last) end)})
@@ -177,7 +181,7 @@ def paths:
     (.sources[] | {job:$job,field:"sources",path:.path,write:false}),
     ([.sentinel.path, .archive.sentinel.path, .copies[].sentinel.path, .sources[].sentinel.path][] |
       select(. != null) | {job:$job,field:"sentinel.path",path:.,write:false})
-  ] + [local_write(""; "logging.directory"; .logging.directory)];
+  ] + [.logging | if has("directory") then local_write(""; "logging.directory"; .directory) else empty end];
 def validate_conflicts:
   paths as $paths
   | reduce range(0; $paths|length) as $i (.;
@@ -207,7 +211,7 @@ check("configuration"; length == 1; "expected exactly one YAML document") | .[0]
 | field("configuration"; "defaults"; object("defaults"; job_fields) | options("defaults"))
 | ({
     name:"docker-backup",scheduler:{parallel_jobs:false},
-    logging:{directory:"/var/log/backup",retention_days:10,level:"info"},mqtt:{},
+    logging:{retention_days:10,level:"info"},mqtt:{},
     defaults:{enabled:true,preserve_path:true,run_on_startup:false,exclude:[],pre_commands:[],post_commands:[],copies:[],
               sync:{delete:false,min_free_space_mb:1024,hardlinks:false,acls:false,xattrs:false},
               archive:{enabled:false,format:"tar.gz",retention_count:5}}

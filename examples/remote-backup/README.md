@@ -2,7 +2,7 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-At 03:00 the `documents` job mirrors `source` and keeps five local archives. It copies each verified archive to `backup-server`, an SSH alias, where the newest fourteen archives are kept. Compose creates the local `backups`, `archives`, and `logs` directories. The read-only source and `./ssh` must already exist.
+At 03:00 the `documents` job mirrors `source` and keeps five local archives. It copies each verified archive to `backup-server`, an SSH alias, where the newest fourteen archives are kept. Prepare the local output mount directories before startup. The read-only source and `./ssh` must already exist.
 
 Point the source bind at existing data or prepare an optional sample source.
 
@@ -31,6 +31,7 @@ Host backup-server
 
 ```bash
 chmod 0600 ssh/config ssh/known_hosts
+sudo install -d "/srv/docker-backup-demo/remote-backup/"{backups,archives,logs}
 docker compose up -d --build
 ```
 

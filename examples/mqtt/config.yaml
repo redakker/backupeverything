@@ -13,3 +13,4 @@ jobs:
     schedule: "0 3 * * *"
     sources: [/srv/docker-backup-demo/mqtt/source]
     destination: /srv/docker-backup-demo/mqtt/backups/documents
+    force: true

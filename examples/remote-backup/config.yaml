@@ -5,9 +5,11 @@ jobs:
     schedule: "0 3 * * *"
     sources: [/srv/docker-backup-demo/remote-backup/source]
     destination: /srv/docker-backup-demo/remote-backup/backups/documents
+    force: true
     archive:
       enabled: true
       directory: /srv/docker-backup-demo/remote-backup/archives/documents
+      force: true
       retention_count: 5
     copies:
       - name: offsite

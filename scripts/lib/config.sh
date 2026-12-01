@@ -81,7 +81,7 @@ configure_runtime() {
 
 initialize_state() {
     local dir
-    for dir in "$STATE_DIR" "$STATE_DIR/locks" "$STATE_DIR/jobs"; do
+    for dir in "$STATE_DIR" "$STATE_DIR/locks" "$STATE_DIR/jobs" "$STATE_DIR/logs"; do
         if [[ -L $dir ]] || ! mkdir -p -- "$dir" || [[ ! -O $dir || ! -w $dir ]] || ! chmod 0700 -- "$dir"; then
             config_error "cannot initialize private state directory $dir"
             return 2

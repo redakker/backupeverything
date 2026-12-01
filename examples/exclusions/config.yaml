@@ -6,6 +6,7 @@ jobs:
     sources: [/srv/docker-backup-demo/exclusions/source]
     preserve_path: false
     destination: /srv/docker-backup-demo/exclusions/backups/application
+    force: true
     exclude: [".git/", "/cache/***", "*.tmp"]
     sync:
       delete: true

@@ -15,6 +15,7 @@ jobs:
     schedule: "* * * * *"
     sources: [/srv/data]
     destination: /backups/documents
+    force: true
 YAML
     volumes=(
         --mount "type=bind,src=$TEST_ROOT/source,dst=/host/srv/data,readonly"
@@ -55,11 +56,13 @@ check_mirror() {
     schedule: "* * * * *"
     sources: [/srv/missing]
     destination: /backups/missing
+    force: true
   - name: startup
     schedule: "0 0 29 2 *"
     run_on_startup: true
     sources: [/srv/data]
     destination: /backups/startup
+    force: true
   - name: disabled
     schedule: "0 * * * *"
     enabled: false

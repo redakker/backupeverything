@@ -6,25 +6,13 @@ services:
     restart: unless-stopped
     stop_grace_period: 2m
     environment:
-      TZ: ${TZ:-UTC}
       HOST_ROOT: /host
     volumes:
       - type: bind
-        source: /srv/docker-backup-demo/source
-        target: /host/srv/docker-backup-demo/source
-        read_only: true
+        source: "${BACKUP_HOST_ROOT:-/}"
+        target: /host
         bind:
           create_host_path: false
-      - type: bind
-        source: /srv/docker-backup-demo/backups
-        target: /host/srv/docker-backup-demo/backups
-        bind:
-          create_host_path: true
-      - type: bind
-        source: /srv/docker-backup-demo/logs
-        target: /host/srv/docker-backup-demo/logs
-        bind:
-          create_host_path: true
       - type: bind
         source: ./config.yaml
         target: /app/config.yaml

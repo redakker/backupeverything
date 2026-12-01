@@ -2,7 +2,7 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-The `mixed` job mirrors notes and photos at 02:00 every day into `backups/mixed`. The two sources share one read-only parent bind. Compose creates the writable `backups` and `logs` directories.
+The `mixed` job mirrors notes and photos at 02:00 every day into `backups/mixed`. The two sources share one read-only parent bind. Prepare the local backup and log mount directories before startup.
 
 Use existing source directories or prepare two sample sources for the optional demo.
 
@@ -15,6 +15,7 @@ printf 'Photo metadata\n' | sudo tee "$base/source/srv/photos/example.txt"
 
 ```bash
 base=/srv/docker-backup-demo/multiple-sources
+sudo install -d "/srv/docker-backup-demo/multiple-sources/"{backups,logs}
 docker compose up -d --build
 docker compose exec backup backup --job mixed
 sudo find "$base/backups/mixed" -type f

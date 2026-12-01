@@ -2,7 +2,7 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-At 03:00 the `documents` job mirrors `source`, verifies an archive, and copies it to `/mnt/backup-ssd/docker-backup`. Compose creates the writable local `backups`, `archives`, and `logs` directories. The local archive retains five versions and the drive retains ten.
+At 03:00 the `documents` job mirrors `source`, verifies an archive, and copies it to `/mnt/backup-ssd/docker-backup`. Prepare the local output mount directories before startup. The local archive retains five versions and the drive retains ten.
 
 Point the read-only source bind at existing data or prepare an optional sample source.
 
@@ -20,6 +20,7 @@ findmnt --mountpoint /mnt/backup-ssd &&
 ```
 
 ```bash
+sudo install -d "/srv/docker-backup-demo/external-drive/"{backups,archives,logs}
 docker compose up -d --build
 docker compose exec backup backup --job documents
 sudo find /mnt/backup-ssd/docker-backup -name 'documents_*.tar.gz'

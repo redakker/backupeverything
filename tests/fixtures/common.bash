@@ -12,8 +12,6 @@ setup_fixture() {
     cat > "$BACKUP_CONFIG" <<YAML
 name: fixture
 timezone: Europe/Budapest
-logging:
-  directory: $TEST_ROOT/logs
 defaults:
   sync:
     min_free_space_mb: 0
@@ -23,6 +21,7 @@ jobs:
     sources:
       - $TEST_ROOT/src/documents/
     destination: $TEST_ROOT/out/mirror
+    force: true
 YAML
 }
 

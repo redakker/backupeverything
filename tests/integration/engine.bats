@@ -62,6 +62,39 @@ teardown() { teardown_fixture; }
     [ "$last" = "$(read_state '.last_success_at')" ]
 }
 
+@test "an existing destination accepts new subdirectories without force" {
+    yq -i 'del(.jobs[0].force)' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [[ $output == *DESTINATION_NOT_FOUND* ]]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+    mkdir "$TEST_ROOT/out/mirror"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 0 ]
+    cmp "$TEST_ROOT/src/documents/note.txt" "$TEST_ROOT/out/mirror$TEST_ROOT/src/documents/note.txt"
+}
+
+@test "force creates no directories during a dry run or with a missing source" {
+    run "${BACKUP[@]}" --job documents --dry-run
+    [ "$status" -eq 0 ]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+    mv "$TEST_ROOT/src/documents" "$TEST_ROOT/src/absent"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [[ $output == *SOURCE_NOT_FOUND* ]]
+    [ ! -e "$TEST_ROOT/src/documents" ]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+}
+
+@test "an explicit log directory must already exist" {
+    export LOG_PATH="$TEST_ROOT/explicit-logs"
+    yq -i '.logging.directory = strenv(LOG_PATH)' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [[ $output == *'configured log directory does not exist'* ]]
+    [ ! -e "$LOG_PATH" ]
+}
+
 @test "write paths with symlink components are rejected" {
     yq -i '.jobs[0].preserve_path = false' "$BACKUP_CONFIG"
     mkdir "$TEST_ROOT/out/mirror" "$TEST_ROOT/protected"
@@ -139,7 +172,7 @@ YAML
 @test "--all continues after failure and rejects rsync partial results" {
     export OTHER_SOURCE="$TEST_ROOT/src/others" OTHER_DEST="$TEST_ROOT/out/other"
     yq -i '.jobs += [{"name":"other","schedule":"0 4 * * 0","sources":[strenv(OTHER_SOURCE)],
-        "destination":strenv(OTHER_DEST)}]' "$BACKUP_CONFIG"
+        "destination":strenv(OTHER_DEST),"force":true}]' "$BACKUP_CONFIG"
     mkdir "$TEST_ROOT/bin"
     cat > "$TEST_ROOT/bin/rsync" <<'SH'
 #!/usr/bin/env bash
@@ -188,7 +221,7 @@ SH
     export TEST_ROOT
     sqlite3 "$TEST_ROOT/application.db" "CREATE TABLE notes (text); INSERT INTO notes VALUES ('backup fixture');"
     yq -i '.jobs[0].preserve_path = false |
-        .jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES)} |
+        .jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES),"force":true} |
         .jobs[0].sources = [strenv(TEST_ROOT) + "/src/documents/backup.sql"]' "$BACKUP_CONFIG"
     cat >> "$BACKUP_CONFIG" <<'YAML'
     pre_commands:
@@ -210,7 +243,7 @@ YAML
 }
 
 @test "archive failure removes partial files and keeps the previous archive" {
-    yq -i '.jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES),"retention_count":1}' "$BACKUP_CONFIG"
+    yq -i '.jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES),"retention_count":1,"force":true}' "$BACKUP_CONFIG"
     run "${BACKUP[@]}" --job documents
     [ "$status" -eq 0 ]
     local original=("$ARCHIVES"/*.tar.gz)
@@ -225,7 +258,7 @@ YAML
 }
 
 @test "an archive that fails verification remains unpublished" {
-    yq -i '.jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES)}' "$BACKUP_CONFIG"
+    yq -i '.jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES),"force":true}' "$BACKUP_CONFIG"
     mkdir "$TEST_ROOT/bin"
     # Tar invokes gzip for compression. Use a shim that fails only the explicit integrity check.
     cat > "$TEST_ROOT/bin/gzip" <<'SH'
@@ -243,8 +276,8 @@ SH
 @test "log retention ignores unrelated files and actively locked logs" {
     run "${BACKUP[@]}" --job documents
     [ "$status" -eq 0 ]
-    local logs=("$TEST_ROOT"/logs/*.log)
-    touch -d '30 days ago' "${logs[0]}" "$TEST_ROOT/logs/other-project.log"
+    local logs=("$BACKUP_STATE_DIR"/logs/*.log)
+    touch -d '30 days ago' "${logs[0]}" "$BACKUP_STATE_DIR/logs/other-project.log"
     exec {active_log}<"${logs[0]}"
     flock -n "$active_log"
     run "${BACKUP[@]}" --cleanup-logs
@@ -254,5 +287,5 @@ SH
     run "${BACKUP[@]}" --cleanup-logs
     [ "$status" -eq 0 ]
     [ ! -e "${logs[0]}" ]
-    [ -f "$TEST_ROOT/logs/other-project.log" ]
+    [ -f "$BACKUP_STATE_DIR/logs/other-project.log" ]
 }

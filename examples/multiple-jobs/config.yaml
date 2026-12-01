@@ -5,11 +5,14 @@ jobs:
     schedule: "*/30 * * * *"
     sources: [/srv/docker-backup-demo/multiple-jobs/source/documents]
     destination: /srv/docker-backup-demo/multiple-jobs/backups/documents
+    force: true
   - name: application
     schedule: "0 */2 * * *"
     sources: [/srv/docker-backup-demo/multiple-jobs/source/application]
     destination: /srv/docker-backup-demo/multiple-jobs/backups/application
+    force: true
   - name: system-config
     schedule: "0 4 * * 0"
     sources: [/srv/docker-backup-demo/multiple-jobs/source/system-config]
     destination: /srv/docker-backup-demo/multiple-jobs/backups/system
+    force: true

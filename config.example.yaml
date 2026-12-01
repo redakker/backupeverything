@@ -1,5 +1,5 @@
-# Configuration reference. For a first run with the root Compose file, copy
-# examples/minimal/config.yaml to config.yaml. Extend Compose for extra paths.
+# Paths are absolute within the host tree mounted by Compose. The default
+# tree is /. An optional BACKUP_HOST_ROOT in .env selects a smaller tree.
 name: homelab
 timezone: Europe/Budapest
 
@@ -7,7 +7,7 @@ scheduler:
   parallel_jobs: false        # Allow independent jobs to execute together.
 
 logging:
-  directory: /srv/docker-backup-demo/logs
+  # directory: /srv/docker-backup-demo/logs  # Existing directory. Defaults to logs in the state volume.
   retention_days: 10         # 0 keeps all application logs.
   level: info                # debug, info, warn, error
 
@@ -58,6 +58,7 @@ jobs:
     sources:
       - /srv/docker-backup-demo/source
     destination: /srv/docker-backup-demo/backups/documents
+    # force: true  # Allow creating this destination after validating the sources.
 
   - name: application
     enabled: false          # Enable after setting up the mounts and SSH destination.
@@ -84,11 +85,13 @@ jobs:
     archive:
       enabled: true
       directory: /srv/archive/application
+      # force: true  # Allow creating this archive directory.
       retention_count: 5
       min_free_space_mb: 2048
     copies:
       - name: external
         destination: /mnt/backup-ssd/application
+        # force: true  # Allow creating the local copy directory after mount checks.
         required_mount: /mnt/backup-ssd
         sentinel: {path: /mnt/backup-ssd/.volume-id, value: backup-ssd-01}
         min_free_space_mb: 1024

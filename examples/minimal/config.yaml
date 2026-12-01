@@ -1,9 +1,7 @@
-logging:
-  directory: /srv/docker-backup-demo/logs
-
 jobs:
   - name: documents
     schedule: "0 * * * *"
     sources:
       - /srv/docker-backup-demo/source
     destination: /srv/docker-backup-demo/backups/documents
+    # force: true

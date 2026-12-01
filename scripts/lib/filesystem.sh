@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 
-host_path() { printf '%s%s' "$HOST_ROOT" "$1"; }
+host_path() {
+    if [[ $1 == / && -n $HOST_ROOT ]]; then
+        printf '%s' "$HOST_ROOT"
+    else
+        printf '%s%s' "$HOST_ROOT" "$1"
+    fi
+}
 timestamp() { date --iso-8601=seconds; }
 path_contains() { [[ $1 == "$2" || $2 == / || $1 == "$2/"* ]]; }
 path_overlap() { path_contains "$1" "$2" || path_contains "$2" "$1"; }
@@ -171,11 +177,31 @@ check_space() {
 check_destination() {
     local path=$1 options=$2 reserve=$3 extra=${4:-0}
     inspect_path "$path" write && mount_guard "$options" && reject_nested_mounts "$path" &&
-        check_space "$path" "$reserve" "$extra"
+        allow_destination "$path" "$options" && check_space "$path" "$reserve" "$extra"
 }
 
-make_destination() {
-    inspect_path "$1" write || return 1
-    mkdir -p -- "$1" || { fs_error DESTINATION_NOT_WRITABLE "cannot create destination directory: $1"; return 1; }
-    inspect_path "$1" write
+allow_destination() {
+    local path=$1 options=$2
+    [[ -d $path ]] || jq -e '.force == true' <<< "$options" >/dev/null ||
+        fs_error DESTINATION_NOT_FOUND "destination does not exist: $path (create it or set force: true on this destination)"
+}
+
+prepare_destination() {
+    local path=$1 options=$2
+    inspect_path "$path" write && mount_guard "$options" && reject_nested_mounts "$path" &&
+        allow_destination "$path" "$options" || return 1
+    if [[ ! -d $path ]]; then
+        mkdir -p -- "$path" ||
+            { fs_error DESTINATION_NOT_WRITABLE "cannot create destination directory: $path"; return 1; }
+    fi
+}
+
+make_mirror_directory() {
+    local path=$1
+    inspect_path "$path" write || return 1
+    # Anchor subdirectory creation in the existing mirror so mkdir cannot recreate its root.
+    if ! (cd -- "$MIRROR" && { [[ $path == "$MIRROR" ]] || mkdir -p -- "${path#"$MIRROR/"}"; }); then
+        fs_error DESTINATION_NOT_WRITABLE "cannot create mirror subdirectory: $path"
+        return 1
+    fi
 }

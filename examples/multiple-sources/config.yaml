@@ -7,4 +7,5 @@ jobs:
       - /srv/docker-backup-demo/multiple-sources/source/home/notes
       - /srv/docker-backup-demo/multiple-sources/source/srv/photos
     destination: /srv/docker-backup-demo/multiple-sources/backups/mixed
+    force: true
     preserve_path: true

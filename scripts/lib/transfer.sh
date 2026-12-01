@@ -120,9 +120,9 @@ sync_sources() {
         fi
         if [[ $mode == apply ]]; then
             if [[ $kind == dir ]]; then
-                make_destination "$target" || { record_fs_error sync; return 1; }
+                make_mirror_directory "$target" || { record_fs_error sync; return 1; }
             else
-                make_destination "${target%/*}" || { record_fs_error sync; return 1; }
+                make_mirror_directory "${target%/*}" || { record_fs_error sync; return 1; }
             fi
         fi
         [[ $kind == dir ]] && { source+=/; target+=/; }
@@ -156,7 +156,7 @@ create_archive() {
     local -a members=() flags=(--format=pax --numeric-owner)
     options=$(jq -c '.archive' <<< "$JOB")
     reserve=$(jq -r '.min_free_space_mb' <<< "$options")
-    if ! { check_destination "$ARCHIVE_DIR" "$options" "$reserve" && make_destination "$ARCHIVE_DIR"; }; then
+    if ! { check_destination "$ARCHIVE_DIR" "$options" "$reserve" && prepare_destination "$ARCHIVE_DIR" "$options"; }; then
         record_fs_error archive
         return 1
     fi
@@ -195,7 +195,7 @@ copy_local() {
     local directory=$1 options=$2 reserve=$3 final
     final=$directory/${ARCHIVE_FILE##*/}
     if ! { check_destination "$directory" "$options" "$reserve" "$ARCHIVE_BYTES" &&
-        make_destination "$directory"; }; then
+        prepare_destination "$directory" "$options"; }; then
         record_fs_error "$COPY_STAGE"
         return 1
     fi

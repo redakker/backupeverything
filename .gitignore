@@ -2,6 +2,10 @@
 /.env
 /state/
 /ssh/
+/backups/
+/logs/
+/demo-source/
+/demo-host/
 examples/*/ssh/
 **/.env
 *.partial

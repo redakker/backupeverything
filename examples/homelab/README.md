@@ -27,9 +27,10 @@ chmod 0600 .env
 - Attach `$base/exports` to the `mariadb` container at `/exports` read-write and supply the protected client option file at `/run/secrets/backup.cnf`. See [the database example](../databases/README.md).
 - Set up `./ssh` with the key, verified known_hosts file and `backup-server` alias from [the SSH example](../remote-backup/README.md). Create the remote directory `/srv/docker-backup/homelab` for that dedicated user.
 - Set the TLS broker address in `config.yaml` and the credentials in `.env`. The broker certificate must be trusted by the image or a mounted host CA file specified in `mqtt.tls.ca_file`.
-- Compose creates the local backups, archives, and logs directories. The external drive, SSH material, source, and exports must already exist. The Docker socket is used for the MariaDB hook.
+- Prepare the local output mount directories before startup. The external drive, SSH material, source, and exports must already exist. The Docker socket is used for the MariaDB hook.
 
 ```bash
+sudo install -d "/srv/docker-backup-demo/homelab/"{backups,archives,logs}
 docker compose up -d --build
 docker compose exec backup backup --all
 sudo find "$base/archives" /mnt/backup-ssd/homelab -type f -name '*.tar.gz'

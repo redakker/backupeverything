@@ -22,19 +22,23 @@ jobs:
     schedule: "*/30 * * * *"
     sources: [/srv/docker-backup-demo/homelab/source/documents]
     destination: /srv/docker-backup-demo/homelab/backups/documents
+    force: true
   - name: application
     schedule: "0 3 * * *"
     sources: [/srv/docker-backup-demo/homelab/source/application]
     destination: /srv/docker-backup-demo/homelab/backups/application
+    force: true
     exclude: [".git/", "cache/", "*.tmp"]
     sync:
       delete: true
     archive:
       enabled: true
       directory: /srv/docker-backup-demo/homelab/archives/application
+      force: true
     copies:
       - name: external
         destination: /mnt/backup-ssd/homelab
+        force: true
         required_mount: /mnt/backup-ssd
         sentinel:
           path: /mnt/backup-ssd/.docker-backup-drive
@@ -47,10 +51,12 @@ jobs:
     schedule: "0 */2 * * *"
     sources: [/srv/docker-backup-demo/homelab/exports/backup.sql]
     destination: /srv/docker-backup-demo/homelab/backups/database
+    force: true
     preserve_path: false
     archive:
       enabled: true
       directory: /srv/docker-backup-demo/homelab/archives/database
+      force: true
       retention_count: 12
     pre_commands:
       - command: |

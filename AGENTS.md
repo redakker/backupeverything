@@ -9,17 +9,17 @@
 
 ## Backup safety
 
-- Keep local paths in YAML as absolute paths on the Docker host. Translate them through `HOST_ROOT` at the filesystem boundary. Use an empty `HOST_ROOT` for direct Linux execution.
+- Keep local paths in YAML absolute within the selected host tree. Translate them through `HOST_ROOT` at the filesystem boundary. Use an empty `HOST_ROOT` for direct Linux execution.
 - Keep mount coverage, writability, path overlap, symlink, and mount identity checks in place. In Docker, a protected external filesystem requires the expected visible mount and a matching sentinel on that mount.
 - Keep each rsync operation scoped to its source subtree. Validate all required sources before writing to the mirror. Deletion stays opt-in. Preserve verified archive staging and per-destination retention.
 - Keep dry runs free of writes, hooks, and status publication. Scheduled and manual runs in the service use its validated configuration snapshot. Preserve the job locking order and advance the last-success timestamp only on success.
 
 ## Deployment and documentation
 
-- Keep first startup to `docker compose up -d --build` after the user copies and edits `config.yaml` and adjusts the corresponding binds. Treat manual validation, dry-run, and sample data setup as optional.
-- Use explicit `bind.create_host_path: true` only for ordinary local output directories or optional local bind-mounted state. Keep it `false` for sources, configuration, SSH material, secrets, external and network mounts, and any destination requiring mount identity checks.
-- Keep the default source and config binds read-only, state in a Docker-managed named volume, and Docker socket access limited to examples that need it.
-- If changing the default Compose file or minimal configuration, update the matching YAML snippet in the README quick start. `tests/check.sh` compares the first two YAML blocks against the shipped files.
+- Keep job settings in `config.yaml`. The default Compose file mounts the host's `/` at `/host`. `BACKUP_HOST_ROOT` in `.env` can narrow the host tree while keeping the same paths in YAML.
+- Keep Compose host-path creation disabled. Require `force: true` for missing configured local destinations. Sources, explicit log directories, and bind roots must already exist. Keep dry runs and validation read-only.
+- Mount the configuration read-only. Keep state and default run logs in a named volume. Use explicit read-only source binds in selective examples. Keep direct Docker socket binds limited to examples that need them.
+- When changing the default Compose file or minimal configuration, update the matching YAML snippets in the README quick start. `tests/check.sh` compares them against the shipped files.
 
 ## Verification
 

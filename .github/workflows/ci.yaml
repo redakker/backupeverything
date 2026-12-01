@@ -21,7 +21,6 @@ jobs:
         run: docker run --rm -v "$PWD:/repo:ro" docker-backup:test bash /repo/tests/check.sh
       - name: Validate Compose files
         run: |
-          cp examples/minimal/config.yaml config.yaml
           docker compose config --quiet
           for compose in examples/*/docker-compose.yaml; do
             directory="$(dirname "$compose")"

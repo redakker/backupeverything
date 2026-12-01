@@ -11,8 +11,10 @@ jobs:
     schedule: "0 2 * * *"
     sources: [/srv/docker-backup-demo/databases/exports/mariadb/backup.sql]
     destination: /srv/docker-backup-demo/databases/backups/mariadb
+    force: true
     archive:
       directory: /srv/docker-backup-demo/databases/archives/mariadb
+      force: true
     pre_commands:
       - command: |
           docker exec -i mariadb sh -eu <<'SH'
@@ -27,8 +29,10 @@ jobs:
     schedule: "15 2 * * *"
     sources: [/srv/docker-backup-demo/databases/exports/mysql/backup.sql]
     destination: /srv/docker-backup-demo/databases/backups/mysql
+    force: true
     archive:
       directory: /srv/docker-backup-demo/databases/archives/mysql
+      force: true
     pre_commands:
       - command: |
           docker exec -i mysql sh -eu <<'SH'
@@ -43,8 +47,10 @@ jobs:
     schedule: "30 2 * * *"
     sources: [/srv/docker-backup-demo/databases/exports/postgres/backup.sql]
     destination: /srv/docker-backup-demo/databases/backups/postgres
+    force: true
     archive:
       directory: /srv/docker-backup-demo/databases/archives/postgres
+      force: true
     pre_commands:
       - command: |
           docker exec -i --user postgres postgres sh -eu <<'SH'
@@ -60,8 +66,10 @@ jobs:
     schedule: "45 2 * * *"
     sources: [/srv/docker-backup-demo/databases/exports/sqlite/backup.sql]
     destination: /srv/docker-backup-demo/databases/backups/sqlite
+    force: true
     archive:
       directory: /srv/docker-backup-demo/databases/archives/sqlite
+      force: true
     pre_commands:
       - |
         docker exec -i application sh -eu <<'SH'

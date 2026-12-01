@@ -11,11 +11,13 @@ shellcheck tests/unit/*.bats tests/integration/*.bats tests/docker/*.bats
 
 while IFS= read -r -d '' yaml; do yq eval '.' -- "$yaml" >/dev/null; done \
     < <(find .github examples -type f -name '*.yaml' -print0)
+# Check the uninterpolated Compose fallback.
+# shellcheck disable=SC2016
+yq -e '(.services.backup.volumes[] | select(.target == "/host") | .source) == "${BACKUP_HOST_ROOT:-/}"' \
+    docker-compose.yaml >/dev/null
 for compose in docker-compose.yaml examples/*/docker-compose.yaml; do
-    # In the shipped examples, only these ordinary local output roots may be created.
     yq -e '.services.backup.volumes | map(select(.type == "bind")) |
-        map(.bind.create_host_path == (.source | test("^/srv/docker-backup-demo/(.*/)?(backups|archives|logs)$"))) |
-        all' -- "$compose" >/dev/null
+        map(.bind.create_host_path == false) | all' -- "$compose" >/dev/null
 done
 for config in config.example.yaml examples/*/config.yaml; do
     HOST_ROOT='' bash scripts/backup.sh --config "$config" --validate

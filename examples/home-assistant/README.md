@@ -2,7 +2,7 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-The service backs up `source` daily at 03:00 and publishes its job and aggregate status to the existing MQTT broker. It keeps one current mirror. Compose creates the writable `backups` and `logs` directories.
+The service backs up `source` daily at 03:00 and publishes its job and aggregate status to the existing MQTT broker. It keeps one current mirror. Prepare the local backup and log mount directories before startup.
 
 Point the read-only source bind at existing data or prepare an optional sample source.
 
@@ -21,6 +21,7 @@ Set the broker hostname in `config.yaml` and fill in the broker credentials in `
 
 ```bash
 base=/srv/docker-backup-demo/home-assistant
+sudo install -d "/srv/docker-backup-demo/home-assistant/"{backups,logs}
 docker compose up -d --build
 docker compose exec backup backup --job documents
 sudo find "$base/backups/documents" -type f

@@ -50,7 +50,7 @@ SH
     # shellcheck disable=SC2016
     yq -i '.jobs[0].pre_commands = ["echo ready > \"$TEST_ROOT/held\"; while [[ ! -e \"$TEST_ROOT/release\" ]]; do sleep .1; done"] |
         .jobs += [{"name":"other","schedule":"0 4 * * 0","sources":[strenv(OTHER_SOURCE)],
-        "destination":strenv(OTHER_DEST)}]' "$BACKUP_CONFIG"
+        "destination":strenv(OTHER_DEST),"force":true}]' "$BACKUP_CONFIG"
     "${BACKUP[@]}" --job documents > "$TEST_ROOT/job.log" 2>&1 3>&- &
     TEST_JOB=$!
     wait_for_file "$TEST_ROOT/held"
@@ -75,7 +75,7 @@ SH
     yq -i '.scheduler.parallel_jobs = true |
         .jobs[0].pre_commands = ["echo ready > \"$TEST_ROOT/held\"; while [[ ! -e \"$TEST_ROOT/release\" ]]; do sleep .1; done"] |
         .jobs += [{"name":"other","schedule":"0 4 * * 0","sources":[strenv(OTHER_SOURCE)],
-        "destination":strenv(OTHER_DEST)}]' "$BACKUP_CONFIG"
+        "destination":strenv(OTHER_DEST),"force":true}]' "$BACKUP_CONFIG"
     "${BACKUP[@]}" --job documents > "$TEST_ROOT/job.log" 2>&1 3>&- &
     TEST_JOB=$!
     wait_for_file "$TEST_ROOT/held"
@@ -211,9 +211,9 @@ SH
     if [[ $status != 0 ]]; then cat "$TEST_ROOT/sshd.log" >&2; return 1; fi
     export ARCHIVES=$TEST_ROOT/out/local-archives REMOTE_DESTINATION="root@test-backup:$TEST_ROOT/remote"
     export LOCAL_COPY=$TEST_ROOT/out/independent
-    yq -i '.jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES),"retention_count":3} |
+    yq -i '.jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES),"retention_count":3,"force":true} |
         .jobs[0].copies = [{"name":"ssh","destination":strenv(REMOTE_DESTINATION),"retention_count":1},
-        {"name":"local","destination":strenv(LOCAL_COPY),"retention_count":2}]' "$BACKUP_CONFIG"
+        {"name":"local","destination":strenv(LOCAL_COPY),"retention_count":2,"force":true}]' "$BACKUP_CONFIG"
     for _ in 1 2; do
         run "${BACKUP[@]}" --job documents
         [ "$status" -eq 0 ]

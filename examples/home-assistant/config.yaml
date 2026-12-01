@@ -13,3 +13,4 @@ jobs:
     schedule: "0 3 * * *"
     sources: [/srv/docker-backup-demo/home-assistant/source]
     destination: /srv/docker-backup-demo/home-assistant/backups/documents
+    force: true
