@@ -23,10 +23,15 @@ for config in config.example.yaml examples/*/config.yaml; do
     HOST_ROOT='' bash scripts/backup.sh --config "$config" --validate
 done
 
-for pair in '1:examples/minimal/config.yaml' '2:docker-compose.yaml'; do
-    awk -v wanted="${pair%%:*}" '
-        /^\x60\x60\x60yaml$/ { block++; active=1; next }
-        /^\x60\x60\x60$/ { active=0 }
-        active && block==wanted { print }
-    ' README.md | cmp -- "${pair#*:}" -
+for readme in README.md README.hu.md; do
+    for pair in '1:examples/minimal/config.yaml' '2:docker-compose.yaml'; do
+        awk -v wanted="${pair%%:*}" '
+            /^\x60\x60\x60yaml$/ { block++; active=1; next }
+            /^\x60\x60\x60$/ { active=0 }
+            active && block==wanted { print }
+        ' "$readme" | cmp -- "${pair#*:}" - || {
+            printf 'YAML example in %s must match %s\n' "$readme" "${pair#*:}" >&2
+            exit 1
+        }
+    done
 done

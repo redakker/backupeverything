@@ -5,7 +5,7 @@
 - Docker Backup is a Bash application for Linux. Keep dependencies minimal and reuse existing shell functions and CLI tools.
 - `scripts/backup.sh` handles manual runs and validation. `scripts/entrypoint.sh` initializes Supercronic and the validated configuration snapshot. `scripts/healthcheck.sh` checks scheduler health.
 - `scripts/lib/config.jq` defines the schema and default merging. The other libraries handle filesystem checks, job execution, transfers, reporting, and retention.
-- Read [DESIGN.md](DESIGN.md) for runtime contracts and [README.md](README.md) for operator-facing behavior. Keep examples and documentation aligned with changes.
+- Read [DESIGN.md](DESIGN.md) for runtime contracts and the [English README](README.md) or [Hungarian README](README.hu.md) for operator-facing behavior. Keep examples and documentation aligned with changes.
 
 ## Backup safety
 
@@ -19,7 +19,8 @@
 - Keep job settings in `config.yaml`. The default Compose file mounts the host's `/` at `/host`. `BACKUP_HOST_ROOT` in `.env` can narrow the host tree while keeping the same paths in YAML.
 - Keep Compose host-path creation disabled. Require `force: true` for missing configured local destinations. Sources, explicit log directories, and bind roots must already exist. Keep dry runs and validation read-only.
 - Mount the configuration read-only. Keep state and default run logs in a named volume. Use explicit read-only source binds in selective examples. Keep direct Docker socket binds limited to examples that need them.
-- When changing the default Compose file or minimal configuration, update the matching YAML snippets in the README quick start. `tests/check.sh` compares them against the shipped files.
+- Maintain `README.md` in English and `README.hu.md` in Hungarian. Apply changes to operator-facing behavior, configuration options, examples, and instructions to both versions in the same change.
+- When changing the default Compose file or minimal configuration, update the matching quick-start YAML snippets in both README files. `tests/check.sh` compares them against the shipped files.
 
 ## Verification
 

@@ -1,5 +1,7 @@
 # Docker Backup
 
+English · [Magyar](README.hu.md)
+
 Docker Backup mirrors Linux files and directories with rsync. Configure sources, destinations, and schedules in `config.yaml`. The same file can define database exports, archives, and monitoring.
 
 ## Contents
@@ -253,92 +255,101 @@ Before any transfer the engine checks mounts and free space, including inodes wh
 
 ## Configuration reference
 
-Use one YAML document. Unknown fields, duplicate keys, invalid types, overlapping write paths, and unsafe source-to-destination combinations are rejected. Job names and project names are case-sensitive. Use the [annotated config.example.yaml](config.example.yaml) for a full worked schema.
+Use one YAML document. Missing required fields, unknown fields, duplicate keys, invalid types, overlapping write paths, and unsafe source-to-destination combinations cause validation to fail. Job names and project names are case-sensitive. The tables show the built-in defaults. When a job omits an inheritable field, it uses the value from `defaults` if one is set. See [config.example.yaml](config.example.yaml) for a complete configuration.
 
 ### Global settings
 
-| Field | Type and default | Rules and example |
+| Field | Type and default | When to set it and what happens |
 | --- | --- | --- |
-| `name` | String, `docker-backup` | Project label for status and the default MQTT topic. Example `homelab`. |
-| `timezone` | String, process `TZ` or `UTC` | IANA timezone from system tzdata. Example `Europe/Budapest`. |
-| `scheduler.parallel_jobs` | Boolean, `false` | Allow concurrent independent jobs. Example `true`. |
-| `logging.directory` | Path within the selected host tree, unset | When provided, must be an existing writable directory separate from backup data. Otherwise logs go to `BACKUP_STATE_DIR/logs`. |
-| `logging.retention_days` | Integer 0–36500, `10` | Age in 24-hour days. Zero disables cleanup. Example `14`. |
-| `logging.level` | String, `info` | `debug`, `info`, `warn`, or `error`, case-insensitive. Command output is captured at every level. |
-| `defaults` | Mapping, optional | Contains any inheritable job options below. Nested objects deep-merge. Explicit lists replace the inherited list including with `[]`. |
-| `jobs` | Nonempty list, required | One mapping per named job. |
+| `name` | String, `docker-backup` | Use `name: homelab` to identify this installation in status reports and produce the default MQTT prefix `/backup/homelab`. If omitted, the label is `docker-backup` and the default prefix is `/backup/docker-backup`. |
+| `timezone` | String, process `TZ` or `UTC` | Use an IANA timezone such as `Europe/Budapest` to make `0 3 * * *` run at 03:00 Budapest local time. Logs and status timestamps use the same zone. If omitted, the service uses `TZ` when set and UTC otherwise. |
+| `scheduler.parallel_jobs` | Boolean, `false` | Set `true` when separately invoked jobs on independent disks can run at the same time. By default they wait for one another, which can help limit disk contention. `--all` and startup still run jobs in order. |
+| `logging.directory` | Absolute host path, unset | Use `/srv/backup-logs` if a host log collector needs direct access. The directory must already exist, be writable, and be separate from backup data. If omitted, run logs go to `BACKUP_STATE_DIR/logs`. |
+| `logging.retention_days` | Integer 0–36500, `10` | Set `14` to keep two weeks of run logs for troubleshooting. Cleanup uses file age in 24-hour days. The default is 10 days, and `0` disables application log cleanup. |
+| `logging.level` | String, `info` | Use `debug` to see lock-wait messages or `warn` to show only warnings and errors from the application. The default `info` also shows routine progress. `error` limits application messages to errors. Levels are case-insensitive, and command output is captured at every level. |
+| `defaults` | Mapping, optional | Set `defaults.sync.min_free_space_mb` to `2048` to share a 2 GiB reserve across jobs. A job that sets only `sync.delete` still inherits the reserve. Nested mappings merge recursively, and explicit lists replace inherited lists. Use `exclude: []` in a job to clear inherited exclusions. Without `defaults`, each job starts from the built-in settings. |
+| `jobs` | Nonempty list, required | Define separate jobs for hourly documents and weekly photos when their schedules or destinations differ. Each gets its own run history. The config is invalid without at least one job. |
 
 ### Job and source fields
 
-| Field | Type and default | Rules and example |
+| Field | Type and default | When to set it and what happens |
 | --- | --- | --- |
-| `name` | String, required in job | 1–63 ASCII letters, digits, underscores or hyphens, beginning with a letter or digit. Unique. Example `documents`. |
-| `schedule` | String, required in job | Standard five fields. Quote in YAML. Example `"0 3 * * *"`. |
-| `sources` | Nonempty list, required in job | Absolute strings or mappings with required `path` plus optional mount verification. Example `[/srv/photos, /srv/export.sql]`. |
-| `destination` | Absolute host path, required in job | Dedicated writable mirror root. Example `/srv/backup/photos`. |
-| `force` | Boolean, `false` | Set on the job to allow creating its missing mirror destination. Existing destinations can receive files and subdirectories without this setting. |
-| `enabled` | Boolean, `true` | Inherited. Set `false` to disable. |
-| `preserve_path` | Boolean, `true` | Inherited. Set `false` for basename layout. |
-| `run_on_startup` | Boolean, `false` | Inherited. Set `true` for an initial run on every startup. |
-| `exclude` | List of strings, `[]` | Inherited and replaced as a list. Example `[".git/", "*.tmp"]`. |
-| `pre_commands`, `post_commands` | Lists, `[]` | Inherited and replaced as lists. Strings or mappings with a required nonempty `command`, integer `timeout_seconds` 1–86400 (default 300), and Boolean `continue_on_error` (default false). Example `[{command: "docker exec app export-data", timeout_seconds: 900}]`. |
-| `required_mount`, `sentinel` | Optional path and mapping | Inherited for the primary destination. Also accepted individually on source objects, archives and local copies. See below. |
-| `sync`, `archive` | Mappings, optional | Deep-merged with inherited settings. |
-| `copies` | List, `[]` | Inherited and replaced as a list. Requires an enabled archive when nonempty. |
+| `name` | String, required | Use `documents` to select the job with `backup --job documents` and find it in run logs and status reports. Names must be unique and use 1–63 ASCII letters, digits, underscores, or hyphens, beginning with a letter or digit. |
+| `schedule` | String, required | Use `"0 3 * * *"` for a daily backup at 03:00 in the configured timezone. Use a quoted five-field cron expression even for a disabled job. |
+| `sources` | Nonempty list, required | Use `[/srv/photos, /srv/export.sql]` to mirror a directory and an individual file in one run. A missing required source stops the run before synchronization starts. |
+| `sources[].path` | Absolute host path, required in a source mapping | Use `path: /mnt/input-drive/reports` to attach `required_mount` and `sentinel` to this source. For a regular source with no extra options, put the absolute path directly in the list. |
+| `destination` | Absolute host path, required | Set `/srv/backup/photos` to give the photo job its own writable mirror root and keep it separate from other jobs and sources. |
+| `force` | Boolean, `false` | Set `true` to let a new job create a missing mirror directory inside an existing writable bind. By default the run fails if the mirror root is missing. Existing roots can receive files and subdirectories either way. |
+| `enabled` | Boolean, `true` | Set `false` while setting up a job's destination. It stays in the config, is excluded from scheduled, startup, and `--all` runs, and a direct invocation is skipped. By default the job is enabled. |
+| `preserve_path` | Boolean, `true` | Set `false` for a shorter layout such as `<destination>/photos` for `/srv/photos`. Basenames must be unique within the job. The default keeps the original path as `<destination>/srv/photos`. |
+| `run_on_startup` | Boolean, `false` | Set `true` when you want an enabled job to run immediately after deployment or any service restart, before the scheduler starts. By default, startup triggers no run and the job waits for its cron schedule or a manual invocation. |
+| `exclude` | List of strings, `[]` | Use `["/cache/***", "*.tmp"]` to skip each directory source's root cache and temporary files. Patterns apply only to directory sources. With an empty list, no exclusion patterns are applied. |
+| `pre_commands` | List, `[]` | Use a pre-command such as `docker exec app export-data` to generate a fresh database dump before the mirror copies it. With an empty list, the backup uses the source data already present. See [database export examples](examples/databases/README.md). |
+| `post_commands` | List, `[]` | Use a post-command such as `/usr/local/bin/check-backup` to run a site-specific check after the mirror and primary archive succeed. A failed post-command fails the run and skips archive pruning. With an empty list there is no custom follow-up. |
+| `pre_commands[].command`, `post_commands[].command` | Nonempty string, required in a hook mapping | Use a mapping such as `{command: "docker exec app export-data", timeout_seconds: 900}` when the export needs a custom timeout. A plain command string uses the default hook settings. Commands run in the backup process environment using `bash -c`. |
+| `pre_commands[].timeout_seconds`, `post_commands[].timeout_seconds` | Integer 1–86400, `300` | Set `900` for an export that can take up to 15 minutes. An omitted timeout gives the command five minutes. Exceeding the limit is a hook failure. |
+| `pre_commands[].continue_on_error`, `post_commands[].continue_on_error` | Boolean, `false` | Set `true` for an optional pre-command, such as a diagnostic collection step, so the backup can proceed with a recorded error and finish at best `partial`. A failed post-command can let later hooks run with this setting, and the run still fails. By default the hook sequence stops at the failure. |
+| `required_mount`, `sentinel` | Optional path and mapping | At job level, these protect the mirror destination. For a job with its source and archive on separate external disks, set each guard on the source mapping and `archive` respectively. The same fields apply to local copies. See the mount fields below. |
+| `sync`, `archive` | Mappings, optional | Use `sync` to tune mirror behavior or `archive` to keep historical snapshots. If omitted, the job uses its inherited or built-in settings. Nested settings can be overridden one field at a time. |
+| `copies` | List, `[]` | Add a local SSD or remote SSH destination to keep another copy of each completed archive. A nonempty list requires `archive.enabled: true`. With an empty list, only the primary archive is created when archiving is enabled. |
 
 ### Synchronization, archive and copy fields
 
-| Field | Type and default | Rules and example |
+| Field | Type and default | When to set it and what happens |
 | --- | --- | --- |
-| `sync.delete` | Boolean, `false` | Enable scoped deletion under each directory mirror. |
-| `sync.min_free_space_mb` | Integer 0–1000000000, `1024` | Minimum starting free MiB. Zero leaves the inode check in place. Example `2048`. |
-| `sync.hardlinks`, `sync.acls`, `sync.xattrs` | Booleans, `false` | Enable rsync `-H`, `-A`, or `-X`. Example `acls: true`. ACL and xattr settings also apply to archive creation. |
-| `archive.enabled` | Boolean, `false` | Enable archive creation from the mirror. |
-| `archive.directory` | Absolute host path, derived | Defaults to `<destination>.archives/<job-name>`. Example `/srv/archives/photos`. Keep it outside the mirror and source roots. |
-| `archive.force` | Boolean, `false` | Allow creation of a missing archive directory. Mount and sentinel checks still apply. |
-| `archive.format` | String, `tar.gz` | GNU tar and gzip. |
-| `archive.retention_count` | Integer 0–100000, `5` | Keep this many completed archives, or all if zero. |
-| `archive.min_free_space_mb` | Integer 0–1000000000, effective sync reserve | Example `4096`. |
-| `copies[].name` | String, required per copy | Same syntax as job names. Unique within the job. Example `offsite`. |
-| `copies[].destination` | String, required per copy | Absolute host directory or `user@host:/absolute/path`. Example `backup@vault:/srv/archives/photos`. |
-| `copies[].force` | Boolean, `false` | Allow creation of a missing local copy directory. Prepare remote directories on the remote host. |
-| `copies[].retention_count` | Integer 0–100000, `5` | Independent of archive retention. Example `14`. |
-| `copies[].min_free_space_mb` | Integer 0–1000000000, effective sync reserve | Required free MiB in addition to the size of the new archive. Example `1024`. |
-| `copies[].connect_timeout_seconds` | Integer 1–300, `10` | SSH only. Timeout for establishing a connection. |
-| `copies[].transfer_timeout_seconds` | Integer 1–86400, `3600` | SSH only. Applies separately to transfer, remote preflight, verification, and retention. |
-| `required_mount` | Absolute host path, unset | Exact mountpoint containing the configured source or destination. Example `/mnt/backup-ssd`. In mapped mode use a sentinel with it. |
-| `sentinel.path`, `sentinel.value` | Absolute host file and nonempty string, both required when sentinel is set | Must be on the same mount and outside writable backup directories. The regular file must match, with an optional final newline. Example `{path: /mnt/backup-ssd/.volume-id, value: ssd-01}`. |
+| `sync.delete` | Boolean, `false` | Set `true` when deleting a photo at the source should also remove it from that directory's mirror subtree. With the default `false`, the mirrored copy stays. Preview planned deletions with `--dry-run`. |
+| `sync.min_free_space_mb` | Integer 0–1000000000, `1024` | Set `2048` to require at least 2 GiB free before starting a mirror update. The default requires 1024 MiB. `0` removes the minimum byte reserve and still checks for free inodes where reported. |
+| `sync.hardlinks` | Boolean, `false` | Set `true` when a source stores several names for the same file inode and you want them to remain hardlinked in the mirror. This works within each directory transfer. With the default `false`, rsync can copy those names as separate files. |
+| `sync.acls` | Boolean, `false` | Set `true` to preserve named-user or group access rules for a shared directory. Rsync and archive creation include ACLs when enabled. The default preserves ordinary mode bits through rsync without copying extended ACLs from the source. |
+| `sync.xattrs` | Boolean, `false` | Set `true` when software stores metadata in extended attributes such as `user.comment`. Rsync and archive creation include xattrs when enabled, subject to filesystem support and permissions. By default rsync skips copying source xattrs. |
+| `archive.enabled` | Boolean, `false` | Set `true` for a daily documents job if you need to restore yesterday's version after today's mirror overwrites it. Each successful archive creation adds a compressed snapshot of the selected mirror paths. With the default `false`, there is only the mirror. |
+| `archive.directory` | Absolute host path, derived | Use `/srv/archives/photos` when archives should live on a different writable bind from the mirror. Keep it outside the mirror and source roots. If omitted when archiving is enabled, the location is `<destination>.archives/<job-name>`. |
+| `archive.force` | Boolean, `false` | Set `true` to initialize a new archive directory on a prepared writable filesystem. Mount and sentinel checks still apply. By default a missing archive directory causes archive creation to fail. |
+| `archive.format` | String, `tar.gz` | Specify `tar.gz` if you want to make the restore format explicit in the job. It is the only supported value, and omitting it produces the same gzip-compressed tar archive. |
+| `archive.retention_count` | Integer 0–100000, `5` | Set `7` on a daily job to keep seven completed primary archives after successful pruning. This is a count of archives, so missed runs can span more calendar days. The default keeps five and `0` keeps all. |
+| `archive.min_free_space_mb` | Integer 0–1000000000, effective sync reserve | Set `4096` to require at least 4 GiB free on the archive volume before compression starts. Omit it to use the job's effective `sync.min_free_space_mb`. |
+| `copies[].name` | String, required per copy | Use `offsite` to identify the remote copy in status reports and errors. Names follow the job name syntax and must be unique within the job. |
+| `copies[].destination` | String, required per copy | Use `/mnt/backup-ssd/photos` for a second local disk or `backup@vault:/srv/archives/photos` for a remote SSH copy. Each copy needs its own destination. |
+| `copies[].force` | Boolean, `false` | Set `true` to let the backup create a missing directory on a prepared local copy disk. By default a missing local directory makes that copy fail. For SSH copies, leave this field out and create the directory on the remote host. |
+| `copies[].retention_count` | Integer 0–100000, `5` | Set `14` for an offsite copy with room for more versions than the primary archive location. Retention is independent at each destination. The default keeps five completed copies there and `0` keeps all. |
+| `copies[].min_free_space_mb` | Integer 0–1000000000, effective sync reserve | Set `2048` to require 2 GiB of free space in addition to the new archive's size at the copy destination. If omitted, the copy uses the job's effective sync reserve. |
+| `copies[].connect_timeout_seconds` | Integer 1–300, `10` | For SSH, set `30` if an offsite connection over a slow link needs more time to establish. By default SSH allows 10 seconds for connection setup. |
+| `copies[].transfer_timeout_seconds` | Integer 1–86400, `3600` | For SSH, set `7200` when a large archive may take up to two hours to upload. By default there is a one-hour limit applied separately to each upload, remote preflight, verification, and retention operation. |
+| `required_mount` | Absolute host path, unset | Set `/mnt/backup-ssd` when a local copy must land on the SSD mounted there. The run rejects the path if the expected exact mountpoint is unavailable. Under Docker, also configure a sentinel. With this field omitted, the engine still checks mount coverage, and a configured sentinel can still verify the filesystem. |
+| `sentinel.path`, `sentinel.value` | Absolute host file and nonempty string, both required when `sentinel` is set | Use `sentinel: {path: /mnt/backup-ssd/.volume-id, value: ssd-01}` to identify the intended disk. The regular file must be on the same mount, outside writable backup directories, and contain the expected value with an optional final newline. Without it, native Linux can still verify an exact `required_mount`, and Docker rejects an explicit `required_mount` without a sentinel. |
+
+If both mount guards are omitted, an ordinary directory on the system disk can pass the usual filesystem checks even when the external drive is unplugged.
 
 Local data paths are absolute within the mounted tree, reject dot segments, and support spaces. The engine normalizes repeated and trailing slashes. The filesystem root is unavailable as a data path. Local destinations must exist unless their own settings allow creation. Source files and directories must exist before synchronization. Write roots must be disjoint even for disabled jobs. Sources can be shared across jobs when neither job writes over them.
 
 ### MQTT fields
 
-| Field | Type and default | Rules and example |
+| Field | Type and default | When to set it and what happens |
 | --- | --- | --- |
-| `mqtt.enabled` | Boolean, `false` | Enable the publisher. |
-| `mqtt.host` | String, required if enabled | Broker DNS name or IP. Example `mqtt.example.net`. |
-| `mqtt.port` | Integer 1–65535, `1883` or TLS `8883` | Port 8883 requires TLS enabled. |
-| `mqtt.topic` | String, `/backup/<name>` | Nonempty base topic without wildcards or a trailing slash. Example `backup/homelab`. |
-| `mqtt.retain` | Boolean, `true` | Retain latest job and aggregate reports on the broker. |
-| `mqtt.qos` | Integer 0–2, `1` | MQTT publication QoS. |
-| `mqtt.username_env`, `mqtt.password_env` | Environment variable names, unset | Example `BACKUP_MQTT_USERNAME`. A password requires a username. |
-| `mqtt.username_file`, `mqtt.password_file` | Absolute host paths, unset | Alternatives to the corresponding environment variables. Use private single-line files on read-only mounts. |
-| `mqtt.timeout_seconds` | Integer 1–60, `5` | Timeout per publish attempt. |
-| `mqtt.attempts` | Integer 1–5, `2` | Maximum attempts per retained report. |
-| `mqtt.tls.enabled` | Boolean, `false` | Verify broker identity and encrypt traffic with TLS. |
-| `mqtt.tls.ca_file` | Absolute host path, unset | Optional PEM trust bundle with TLS enabled. Defaults to the system trust store. |
+| `mqtt.enabled` | Boolean, `false` | Set `true` to send backup status to a dashboard such as Home Assistant. By default, status is recorded locally and the service sends no MQTT messages. |
+| `mqtt.host` | String, required if enabled | Use `mqtt.example.net` or the broker's IP address to choose where to send reports. The field can be omitted while MQTT is disabled. |
+| `mqtt.port` | Integer 1–65535, `1883` or TLS `8883` | Set `2883` if a local broker listens on that port. If omitted, the service uses 1883 for plaintext or 8883 for TLS. Port 8883 requires `mqtt.tls.enabled: true`. |
+| `mqtt.topic` | String, `/backup/<name>` | Use `backup/homelab` to match an existing dashboard subscription. Use a nonempty prefix without MQTT wildcards or a trailing slash. If omitted, the service builds the prefix from the installation's `name`. |
+| `mqtt.retain` | Boolean, `true` | Leave this enabled so a dashboard that reconnects can immediately get the last published job and aggregate reports. Set `false` for live-only updates. This stops marking new reports as retained and leaves any previously retained messages on the broker. |
+| `mqtt.qos` | Integer 0–2, `1` | The default `1` requests at-least-once delivery for status reports, so duplicates are possible. Use `0` for a test dashboard that can tolerate missed updates, or `2` to request exactly-once MQTT delivery at this hop with more protocol exchanges. |
+| `mqtt.username_env`, `mqtt.password_env` | Environment variable names, unset | Use `BACKUP_MQTT_USERNAME` and `BACKUP_MQTT_PASSWORD` if your deployment supplies credentials through the process environment. The fields name the variables. If neither source for a credential is configured, it is omitted from the connection. A password requires a username. |
+| `mqtt.username_file`, `mqtt.password_file` | Absolute host paths, unset | Use files such as `/srv/docker-backup-secrets/mqtt-user` and `/srv/docker-backup-secrets/mqtt-password` when credentials are mounted as private single-line files. Choose at most one source per credential. If neither a file nor a variable is configured for a credential, it is omitted from the connection. |
+| `mqtt.timeout_seconds` | Integer 1–60, `5` | Set `10` if a slow broker needs more time to acknowledge a report. A normal publish attempt has five seconds by default. Duplicate-run events use at most two seconds. |
+| `mqtt.attempts` | Integer 1–5, `2` | Set `3` to give normal status reports more chances on an intermittent link. The default allows two attempts per report. Duplicate-run events are attempted once. |
+| `mqtt.tls.enabled` | Boolean, `false` | Set `true` for a TLS listener to encrypt reports and credentials and verify the broker's identity. With the default `false`, the MQTT connection is plaintext. |
+| `mqtt.tls.ca_file` | Absolute host path, unset | Use a PEM bundle such as `/srv/docker-backup-secrets/broker-ca.pem` if your broker uses a private CA. This requires TLS. If omitted, TLS uses the system trust store. |
 
 ### Environment variables
 
-| Variable | Default | Purpose |
+| Variable | Default | When to set it and what happens |
 | --- | --- | --- |
-| `HOST_ROOT` | `/host` | Canonical container prefix for host paths. Set to empty for direct Linux operation. |
-| `BACKUP_HOST_ROOT` | `/` | Optional Compose setting in `.env`. Selects the existing directory on the Docker host that becomes `/` for local YAML paths. |
-| `BACKUP_CONFIG` | `/app/config.yaml` | Configuration file as seen by the process. CLI `--config` overrides it. |
-| `BACKUP_STATE_DIR` | `/app/state` | Persistent process path for locks and reports. The owner must be the backup user. |
-| `BACKUP_RUN_DIR` | `/app/run` | Private process path for the validated snapshot, crontab, PID and scheduler lock. |
-| `TZ` | `UTC` if missing | Timezone fallback when YAML omits `timezone`. |
-| Names specified by `mqtt.*_env` | Unset | Single-line broker credentials. Compose examples use `BACKUP_MQTT_USERNAME` and `BACKUP_MQTT_PASSWORD`. |
+| `HOST_ROOT` | `/host` | Set `HOST_ROOT=''` for a direct Linux run so `/srv/photos` points to the host's `/srv/photos`. By default the process resolves that YAML path under `/host`. |
+| `BACKUP_HOST_ROOT` | `/` | Set `BACKUP_HOST_ROOT=/mnt` in Compose's `.env` to expose only that existing host tree. Then `/srv/photos` in YAML resolves to `/mnt/srv/photos` on the host. If omitted, the default Compose file exposes the host's `/`. |
+| `BACKUP_CONFIG` | `/app/config.yaml` | Set `BACKUP_CONFIG="$PWD/config.yaml"` when running directly on Linux with the config in your checkout. The default is the container's config path. CLI `--config` overrides it. |
+| `BACKUP_STATE_DIR` | `/app/state` | Set `BACKUP_STATE_DIR="$HOME/.local/state/docker-backup/state"` for a native run to keep locks, reports, and default run logs under the backup user's home directory. The backup user must own this path. Compose mounts the named state volume at the default path. |
+| `BACKUP_RUN_DIR` | `/app/run` | Set `BACKUP_RUN_DIR="$HOME/.local/state/docker-backup/run"` for a native scheduler that needs a private writable location for its snapshot, crontab, PID, and scheduler lock. Keep it separate from `BACKUP_STATE_DIR`. The service normally uses `/app/run`. |
+| `TZ` | `UTC` if missing | Set `TZ=Europe/Budapest` in the process environment when that should be the deployment's fallback timezone. A configured YAML `timezone` takes precedence. If both are omitted, the schedule and timestamps use UTC. |
+| Names specified by `mqtt.*_env` | Unset | Supply single-line credentials such as `BACKUP_MQTT_USERNAME` and `BACKUP_MQTT_PASSWORD` when the YAML refers to those names. A configured variable that is missing or empty causes MQTT publication to fail. |
 
 User-defined hooks also inherit the process environment. Restrict its contents to variables needed by the service and its hooks.
 
