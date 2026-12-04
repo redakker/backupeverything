@@ -570,6 +570,8 @@ Start with `docker compose ps`, `docker compose logs --tail=100 backup`, and `do
 
 ## Security and limitations
 
+**Use this application at your own risk.** The creator accepts no liability for any data loss arising from its use.
+
 - Restrict write access to destination roots, log directories, state, the configuration file, and any trusted hook code. The engine rejects obvious path and mount conflicts, but safe operation assumes an administrator controls these roots and their mounts throughout each run.
 - The default `BACKUP_HOST_ROOT=/` makes the host filesystem available to the container as a writable bind. Limit exposure with a narrower root or use explicit read-only source mounts with writable destination binds. The backup job only traverses the sources listed in its configuration.
 - Keep the Docker socket outside the mounted tree when it is unnecessary. The default Compose file has no direct socket bind, but a full host bind can expose a host socket under the mounted tree.

@@ -625,6 +625,8 @@ Először nézd meg a konténert, a friss logokat és a mentési feladatok álla
 
 ## Biztonság és korlátok
 
+**Az alkalmazást saját felelősségedre használhatod.** A készítő nem vállal felelősséget az alkalmazás használatával összefüggő adatvesztésért.
+
 - Korlátozd az írási jogot a célok gyökérkönyvtáraiban, a logok és az állapotadatok helyén, valamint a konfigurációs fájlon és a futtatott elő- és utóparancsok kódján. A program kiszűri a nyilvánvaló útvonal- és mountütközéseket. A biztonságos működés feltétele, hogy a könyvtárak és a hozzájuk tartozó mountok a mentés teljes ideje alatt rendszergazdai felügyelet alatt álljanak.
 - Az alapértelmezett `BACKUP_HOST_ROOT=/` írható bind mounttal adja át a host fájlrendszerét. A konténer hozzáférését szűkítheted kisebb gyökérkönyvtárral, vagy külön read-only bind mountokkal a forrásokhoz és írható mountokkal a célokhoz. A feladat csak a konfigurációjában felsorolt forrásokat járja be.
 - Ha nincs rá szükség, hagyd a Docker socketet a mountolt könyvtárfán kívül. Az alapértelmezett Compose-fájlban nincs külön socket mount. A teljes host mountolásakor mégis elérhetővé válhat a host socketje, ha a mountolt könyvtárfában található.
