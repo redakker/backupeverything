@@ -37,3 +37,16 @@ bats --print-output-on-failure tests/docker
 `tests/check.sh` covers ShellCheck, shipped configuration and bind policy, and documentation snippets. The test image runs the unit and service integration suites. Run the Docker suite on the Linux host with Bats, Docker, and Compose. See [CI](.github/workflows/ci.yaml) for example Compose validation.
 
 Use temporary test data and preserve existing workspace changes. Report which checks ran and any verification limits. Publication, remote pushes, and license selection require explicit user authorization.
+
+## Documentation language and localization
+
+- English documentation is the canonical source of technical information.
+- Hungarian documentation must read as original technical writing by a native Hungarian software developer, not as a literal translation from English.
+- Prioritize natural Hungarian sentence structure, readability, and idiomatic phrasing.
+- Preserve commonly used English technical terminology where Hungarian translations would sound unnatural.
+- Use a professional, direct, informal second-person singular tone in Hungarian.
+- Avoid bureaucratic language, forced localization, literal translations, and unnecessary Anglicisms.
+- Preserve all technical information, configuration keys, default values, commands, code examples, warnings, and limitations.
+- Keep English and Hungarian documentation semantically synchronized, but do not require sentence-by-sentence correspondence.
+- Review Hungarian documentation independently for linguistic quality before comparing it with the English source for technical completeness.
+- Use the existing reviewed `README.hu.md` as the style reference for future Hungarian documentation.

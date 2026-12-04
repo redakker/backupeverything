@@ -176,7 +176,7 @@ Mindkét elrendezés megtartja a forráskönyvtár nevét, akkor is, ha a megado
 
 Az `exclude` alá rsync-mintákat írhatsz, amelyek minden könyvtárként megadott forráson belül külön érvényesek. A `".git/"` bárhol illeszkedik, a `"/cache/***"` a forrás gyökerében lévő teljes `cache` alkönyvtárat jelöli, a `"*.tmp"` pedig az ideiglenes fájlnevekre illeszkedik. A fájlként külön felsorolt forrás minden esetben bekerül a mentésbe. Alapértelmezés szerint a program a tükörben már ott lévő kizárt fájlokat sem törli. Az archívum a tükör kijelölt útvonalaiból készül, ezért az ezeken az útvonalakon maradt régi vagy kizárt fájlok is bekerülhetnek.
 
-A `sync.delete: false` megtartja a tükörben azokat a fájlokat, amelyeket a forrásból időközben töröltél. A `sync.delete: true` az érintett forráshoz tartozó könyvtárfából is törli őket. A tükör más könyvtárait ez nem érinti. Mielőtt egy meglévő tükrön bekapcsolod a törlést, dry-runban nézd meg a `*deleting` sorokat.
+A `sync.delete: false` megtartja a tükörben azokat a fájlokat, amelyeket a forrásból időközben töröltél. A `sync.delete: true` ezeket a tükörben is törli, az adott forráshoz tartozó alkönyvtárra korlátozva a műveletet. Mielőtt egy meglévő tükrön bekapcsolod a törlést, dry-runban nézd meg a `*deleting` sorokat.
 
 Ha egy kötelező forrás hiányzik, a feladat még a szinkronizálás előtt leáll. Az átvitel csak az rsync 0-s kilépési kódjával számít sikeresnek. A 23-as kód részleges átvitelt jelent, a 24-es pedig azt, hogy egy forrásfájl futás közben eltűnt. Működő rendszeren ez előfordulhat, mert a fájlrendszer mentés közben is változhat. Ha később hiba történik, a már végrehajtott fájlfrissítések és törlések megmaradhatnak.
 
@@ -231,7 +231,7 @@ Leállításkor a Supercronic bevárja az aktív feladatokat. A `stop_grace_peri
 
 ## Gyakorlati példák
 
-Minden példához találsz teljes Compose-fájlt, mentési konfigurációt, minta környezeti változókat és használati útmutatót. Használhatod a megadott útvonalakat, vagy mindkét YAML-fájlt átállíthatod a saját adataidra. Indítás előtt hozd létre a mountokhoz szükséges könyvtárakat, és készítsd elő a példában felsorolt külső erőforrásokat.
+Minden példához tartozik egy teljes Compose-fájl, mentési konfiguráció, minta a környezeti változókhoz és használati útmutató. Használhatod a megadott útvonalakat, vagy mindkét YAML-fájlt átállíthatod a saját adataidra. Indítás előtt hozd létre a mountokhoz szükséges könyvtárakat, és készítsd elő a példában felsorolt külső erőforrásokat.
 
 | Példa | Mit mutat be? |
 | --- | --- |
@@ -357,7 +357,7 @@ A helyi adatútvonalak a mountolt könyvtárfán belül abszolútak. Szóköz le
 | `mqtt.port` | Egész szám, 1–65535, alapból `1883`, TLS-nél `8883` | Ha a helyi broker más porton figyel, add meg például a `2883` értéket. Kihagyva titkosítatlan kapcsolathoz 1883-at, TLS-hez 8883-at használ a program. A 8883-as porthoz `mqtt.tls.enabled: true` szükséges. |
 | `mqtt.topic` | Szöveg, `/backup/<name>` | Adj meg például `backup/homelab` prefixet, ha a felület már erre iratkozik fel. Adj meg nem üres prefixet MQTT-helyettesítő karakterek és záró perjel nélkül. Ha kihagyod, a program a telepítés `name` mezőjéből állítja össze. |
 | `mqtt.retain` | Logikai érték, `true` | Hagyd bekapcsolva, ha újracsatlakozáskor rögtön látni szeretnéd a feladatok és az összesítés utoljára közzétett állapotát. Ha csak az élő frissítések érdekelnek, állítsd `false`-ra. Az új üzenetek ekkor retained jelölés nélkül érkeznek. A régebbi retained üzenetek a brokernél megmaradnak. |
-| `mqtt.qos` | Egész szám, 0–2, alapból `1` | Az `1` legalább egyszeri kézbesítést kér, így egy jelentés ismétlődhet. Teszteléshez használhatsz `0`-t, ha egy-egy kihagyott frissítés belefér. A `2` ezen az MQTT-kapcsolaton pontosan egyszeri kézbesítést kér, több protokollüzenet árán. |
+| `mqtt.qos` | Egész szám, 0–2, alapból `1` | Az `1` legalább egyszeri kézbesítést kér, így egy jelentés ismétlődhet. Egy tesztfelülethez elég lehet a `0`, ha egy-egy kimaradó frissítés belefér. A `2` ezen az MQTT-kapcsolaton pontosan egyszeri kézbesítést kér, több protokollüzenet árán. |
 | `mqtt.username_env`, `mqtt.password_env` | Környezeti változók nevei, alapból nincsenek megadva | Ha a folyamat a környezetéből kapja a hitelesítő adatokat, adj meg például `BACKUP_MQTT_USERNAME` és `BACKUP_MQTT_PASSWORD` változónevet. A kliens csak azt a hitelesítő adatot küldi el, amelyhez megadtál egy változót vagy fájlt. Ha jelszót adsz meg, felhasználónév is kell. |
 | `mqtt.username_file`, `mqtt.password_file` | Abszolút útvonalak a hoston, alapból nincsenek megadva | Ha a hitelesítő adatokat privát, egysoros fájlokként mountolod, használhatod például a `/srv/docker-backup-secrets/mqtt-user` és a `/srv/docker-backup-secrets/mqtt-password` útvonalat. Adatonként legfeljebb egy forrást adj meg. Ha sem fájlt, sem változót nem adsz meg egy adathoz, a kliens azt nem küldi el. |
 | `mqtt.timeout_seconds` | Egész szám, 1–60, alapból `5` | Ha a broker lassan nyugtázza az üzeneteket, beállíthatsz `10` másodpercet. Kihagyva egy normál küldési kísérletre öt másodperc jut. Az ismételt indításról szóló eseményeknél legfeljebb két másodperc a korlát. |
