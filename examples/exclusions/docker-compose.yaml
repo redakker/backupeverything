@@ -2,6 +2,9 @@ services:
   backup:
     build:
       context: ../..
+      target: runtime
+      args:
+        BACKUP_BASE_IMAGE: ${BACKUP_BASE_IMAGE:-debian:trixie-slim}
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
@@ -10,19 +13,19 @@ services:
       HOST_ROOT: /host
     volumes:
       - type: bind
-        source: /srv/docker-backup-demo/exclusions/source
-        target: /host/srv/docker-backup-demo/exclusions/source
+        source: /srv/backupeverything/exclusions/source
+        target: /host/srv/backupeverything/exclusions/source
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/exclusions/backups
-        target: /host/srv/docker-backup-demo/exclusions/backups
+        source: /srv/backupeverything/exclusions/backups
+        target: /host/srv/backupeverything/exclusions/backups
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/exclusions/logs
-        target: /host/srv/docker-backup-demo/exclusions/logs
+        source: /srv/backupeverything/exclusions/logs
+        target: /host/srv/backupeverything/exclusions/logs
         bind:
           create_host_path: false
       - type: bind

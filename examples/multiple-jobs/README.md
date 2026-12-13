@@ -7,14 +7,14 @@ The jobs mirror `source/documents` every 30 minutes, `source/application` every 
 To try the optional demo, prepare its sample sources.
 
 ```bash
-base=/srv/docker-backup-demo/multiple-jobs
+base=/srv/backupeverything/multiple-jobs
 sudo install -d "$base/source/"{documents,application,system-config}
 printf 'Test document\n' | sudo tee "$base/source/documents/example.txt"
 ```
 
 ```bash
-base=/srv/docker-backup-demo/multiple-jobs
-sudo install -d "/srv/docker-backup-demo/multiple-jobs/"{backups,logs}
+base=/srv/backupeverything/multiple-jobs
+sudo install -d "/srv/backupeverything/multiple-jobs/"{backups,logs}
 docker compose up -d --build
 docker compose exec backup backup --list-jobs
 docker compose exec backup backup --all

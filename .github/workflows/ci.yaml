@@ -10,14 +10,32 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build: modern
+            base: debian:trixie-slim
+            buildkit: '1'
+          - build: legacy
+            base: rockylinux/rockylinux:8
+            buildkit: '0'
+    name: Verify (${{ matrix.build }})
+    env:
+      BACKUP_BASE_IMAGE: ${{ matrix.base }}
+      DOCKER_BUILDKIT: ${{ matrix.buildkit }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+        if: matrix.build == 'modern'
       - name: Build runtime and test images
         run: |
-          docker build --load -t docker-backup:local .
-          docker build --load --target test -t docker-backup:test .
+          build=(docker build)
+          if [[ $DOCKER_BUILDKIT == 1 ]]; then build=(docker buildx build --load); fi
+          "${build[@]}" --target runtime --build-arg BACKUP_BASE_IMAGE -t docker-backup:local .
+          "${build[@]}" --target test --build-arg BACKUP_BASE_IMAGE -t docker-backup:test .
       - name: ShellCheck and configuration validation
+        if: matrix.build == 'modern'
         run: docker run --rm -v "$PWD:/repo:ro" docker-backup:test bash /repo/tests/check.sh
       - name: Validate Compose files
         run: |

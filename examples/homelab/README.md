@@ -7,7 +7,7 @@ This stack mirrors documents every 30 minutes, mirrors application data at 03:00
 Point the read-only source bind at existing data or prepare the optional samples.
 
 ```bash
-base=/srv/docker-backup-demo/homelab
+base=/srv/backupeverything/homelab
 sudo install -d "$base/source/"{documents,application}
 printf 'Test document\n' | sudo tee "$base/source/documents/example.txt"
 printf 'Test application data\n' | sudo tee "$base/source/application/example.txt"
@@ -16,21 +16,21 @@ printf 'Test application data\n' | sudo tee "$base/source/application/example.tx
 Prepare the export directory and mount the external drive. Confirm it is the intended filesystem before writing the marker.
 
 ```bash
-base=/srv/docker-backup-demo/homelab
+base=/srv/backupeverything/homelab
 sudo install -d "$base/exports"
 findmnt --mountpoint /mnt/backup-ssd &&
-  printf 'demo-backup-ssd-01\n' | sudo tee /mnt/backup-ssd/.docker-backup-drive
+  printf 'demo-backup-ssd-01\n' | sudo tee /mnt/backup-ssd/.backupeverything-drive
 cp .env.example .env
 chmod 0600 .env
 ```
 
 - Attach `$base/exports` to the `mariadb` container at `/exports` read-write and supply the protected client option file at `/run/secrets/backup.cnf`. See [the database example](../databases/README.md).
-- Set up `./ssh` with the key, verified known_hosts file and `backup-server` alias from [the SSH example](../remote-backup/README.md). Create the remote directory `/srv/docker-backup/homelab` for that dedicated user.
+- Set up `./ssh` with the key, verified known_hosts file and `backup-server` alias from [the SSH example](../remote-backup/README.md). Create the remote directory `/srv/backupeverything/homelab` for that dedicated user.
 - Set the TLS broker address in `config.yaml` and the credentials in `.env`. The broker certificate must be trusted by the image or a mounted host CA file specified in `mqtt.tls.ca_file`.
 - Prepare the local output mount directories before startup. The external drive, SSH material, source, and exports must already exist. The Docker socket is used for the MariaDB hook.
 
 ```bash
-sudo install -d "/srv/docker-backup-demo/homelab/"{backups,archives,logs}
+sudo install -d "/srv/backupeverything/homelab/"{backups,archives,logs}
 docker compose up -d --build
 docker compose exec backup backup --all
 sudo find "$base/archives" /mnt/backup-ssd/homelab -type f -name '*.tar.gz'

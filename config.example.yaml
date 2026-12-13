@@ -7,7 +7,7 @@ scheduler:
   parallel_jobs: false        # Allow independent jobs to execute together.
 
 logging:
-  # directory: /srv/docker-backup-demo/logs  # Existing directory. Defaults to logs in the state volume.
+  # directory: /srv/backupeverything/logs  # Existing directory. Defaults to logs in the state volume.
   retention_days: 10         # 0 keeps all application logs.
   level: info                # debug, info, warn, error
 
@@ -19,15 +19,15 @@ mqtt:
   username_env: BACKUP_MQTT_USERNAME
   password_env: BACKUP_MQTT_PASSWORD
   # Alternative to the corresponding environment variables. Bind these host files read-only.
-  # username_file: /srv/docker-backup-secrets/mqtt-user
-  # password_file: /srv/docker-backup-secrets/mqtt-password
+  # username_file: /srv/backupeverything/secrets/mqtt-user
+  # password_file: /srv/backupeverything/secrets/mqtt-password
   retain: true
   qos: 1
   timeout_seconds: 5
   attempts: 2
   tls:
     enabled: false
-    # ca_file: /srv/docker-backup-secrets/broker-ca.pem
+    # ca_file: /srv/backupeverything/secrets/broker-ca.pem
 
 defaults:
   enabled: true
@@ -56,8 +56,8 @@ jobs:
   - name: documents
     schedule: "0 * * * *"
     sources:
-      - /srv/docker-backup-demo/source
-    destination: /srv/docker-backup-demo/backups/documents
+      - /srv/backupeverything/source
+    destination: /srv/backupeverything/backups/documents
     # force: true  # Allow creating this destination after validating the sources.
 
   - name: application

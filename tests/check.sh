@@ -18,6 +18,10 @@ yq -e '(.services.backup.volumes[] | select(.target == "/host") | .source) == "$
 for compose in docker-compose.yaml examples/*/docker-compose.yaml; do
     yq -e '.services.backup.volumes | map(select(.type == "bind")) |
         map(.bind.create_host_path == false) | all' -- "$compose" >/dev/null
+    # shellcheck disable=SC2016
+    yq -e '(.services.backup.build.target == "runtime") and
+        (.services.backup.build.args.BACKUP_BASE_IMAGE == "${BACKUP_BASE_IMAGE:-debian:trixie-slim}")' \
+        -- "$compose" >/dev/null
 done
 for config in config.example.yaml examples/*/config.yaml; do
     HOST_ROOT='' bash scripts/backup.sh --config "$config" --validate

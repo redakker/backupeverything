@@ -1,8 +1,8 @@
-# Docker Backup
+# backupeverything
 
 [English](README.md) · Magyar
 
-A Docker Backup Linuxon fut, és rsync-kel tükrözi a fájlokat és könyvtárakat. A `config.yaml`-ban adhatod meg, hogy mit, hova és mikor mentsen. Az adatbázis-exportot, az archiválást és a monitorozást is itt állíthatod be.
+A backupeverything Linuxon fut, és rsync-kel tükrözi a fájlokat és könyvtárakat. A `config.yaml`-ban adhatod meg, hogy mit, hova és mikor mentsen. Az adatbázis-exportot, az archiválást és a monitorozást is itt állíthatod be.
 
 ## Tartalom
 
@@ -43,8 +43,8 @@ jobs:
   - name: documents
     schedule: "0 * * * *"
     sources:
-      - /srv/docker-backup-demo/source
-    destination: /srv/docker-backup-demo/backups/documents
+      - /srv/backupeverything/source
+    destination: /srv/backupeverything/backups/documents
     # force: true
 ```
 
@@ -66,6 +66,23 @@ docker compose up -d --build
 
 A Docker Compose read-only módban mountolja a `config.yaml` fájlt. Egy külön named volume tárolja a mentések állapotát és alapértelmezés szerint a futások logjait. A példában szereplő mentési feladat óránként, egész órakor fut, UTC szerint.
 
+### Docker Engine 19.03
+
+A régi környezethez készült build célplatformja az amd64-es Debian 9, Linux 4.9 kernellel, Docker Engine 19.03.15-tel (API 1.40) és Docker Compose v2.20.3-mal. Add hozzá a következő sort a Compose-fájl melletti `.env`-hez. Akkor is itt add meg, ha a külön mountokat használó példák egyikét telepíted.
+
+```dotenv
+BACKUP_BASE_IMAGE=rockylinux/rockylinux:8
+```
+
+Használd a Docker klasszikus builderét, és az image újraépítésekor mindig töltsd le a friss csomagokat. A konténert az alapértelmezett seccomp profillal futtasd.
+
+```bash
+DOCKER_BUILDKIT=0 docker compose build --pull --no-cache backup
+docker compose up -d --no-build
+```
+
+Újabb Docker hoston hagyd ki a `BACKUP_BASE_IMAGE` beállítást. Így az alapértelmezett Debian Trixie image épül fel. Az alapimage és a Docker CLI kiválasztásáról a [DESIGN.md](DESIGN.md#docker-builds) ír bővebben.
+
 ### Az első mentés ellenőrzése
 
 Megvárhatod az első ütemezett futást, vagy kipróbálhatod a mentést kézzel a projekt gyökérkönyvtárából.
@@ -85,7 +102,7 @@ A dry-run a forrásokat és a célokat ellenőrzi, és közben semmit sem hoz l�
 Ha a saját adataid helyett egy mintafájllal próbálnád ki a mentést, használd a mellékelt minimális YAML-t. Hozd létre hozzá ezt a külön könyvtárfát a projekten belül.
 
 ```bash
-demo="$PWD/demo-host/srv/docker-backup-demo"
+demo="$PWD/demo-host/srv/backupeverything"
 mkdir -p "$demo/source" "$demo/backups/documents"
 printf 'Hello from the source\n' > "$demo/source/hello.txt"
 realpath demo-host
@@ -95,7 +112,7 @@ Az `.env` fájlban állítsd a `BACKUP_HOST_ROOT` értékét a parancs által ki
 
 ```bash
 sudo cmp "$demo/source/hello.txt" \
-  "$demo/backups/documents/srv/docker-backup-demo/source/hello.txt"
+  "$demo/backups/documents/srv/backupeverything/source/hello.txt"
 ```
 
 ### További beállítások
@@ -110,6 +127,9 @@ services:
   backup:
     build:
       context: .
+      target: runtime
+      args:
+        BACKUP_BASE_IMAGE: ${BACKUP_BASE_IMAGE:-debian:trixie-slim}
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
@@ -197,7 +217,7 @@ Ha a mount gyökere megváltozik, vagy lecseréled a konfigurációs fájlt, hoz
 
 ### Külső meghajtók és hálózati megosztások
 
-Ha egy meghajtó vagy megosztás nincs felcsatolva, a Docker bind mountja az alatta lévő, rendszerlemezen található könyvtárra mutathat. Tartsd meg a `bind.create_host_path: false` beállítást minden ilyen mountnál, és minden olyan bind mountnál, ahol számít, melyik fájlrendszert látja a konténer. A hoston ellenőrizd, hogy a megfelelő fájlrendszer van-e felcsatolva, majd hozz létre rajta egy egyedi jelzőfájlt, például a `/mnt/backup-ssd/.docker-backup-drive` fájlt.
+Ha egy meghajtó vagy megosztás nincs felcsatolva, a Docker bind mountja az alatta lévő, rendszerlemezen található könyvtárra mutathat. Tartsd meg a `bind.create_host_path: false` beállítást minden ilyen mountnál, és minden olyan bind mountnál, ahol számít, melyik fájlrendszert látja a konténer. A hoston ellenőrizd, hogy a megfelelő fájlrendszer van-e felcsatolva, majd hozz létre rajta egy egyedi jelzőfájlt, például a `/mnt/backup-ssd/.backupeverything-drive` fájlt.
 
 Add meg a `required_mount` és a `sentinel` mezőt minden olyan forrásnál, tükörnél, archívumnál vagy helyi másolatnál, amely ezt a fájlrendszert használja. Dockerben a konténernek pontosan azt a csatolási pontot kell látnia, és ugyanazon a mounton a jelzőfájlnak is egyeznie kell. Linuxon közvetlen futtatáskor a pontos csatolási pont jelzőfájl nélkül is ellenőrizhető. A `sentinel` önmagában is használható. Ilyenkor a jelzőfájl ugyanazon a mounton legyen, mint az adat. [Példa külső meghajtóra](examples/external-drive/README.md)
 
@@ -359,11 +379,11 @@ A helyi adatútvonalak a mountolt könyvtárfán belül abszolútak. Szóköz le
 | `mqtt.retain` | Logikai érték, `true` | Hagyd bekapcsolva, ha újracsatlakozáskor rögtön látni szeretnéd a feladatok és az összesítés utoljára közzétett állapotát. Ha csak az élő frissítések érdekelnek, állítsd `false`-ra. Az új üzenetek ekkor retained jelölés nélkül érkeznek. A régebbi retained üzenetek a brokernél megmaradnak. |
 | `mqtt.qos` | Egész szám, 0–2, alapból `1` | Az `1` legalább egyszeri kézbesítést kér, így egy jelentés ismétlődhet. Egy tesztfelülethez elég lehet a `0`, ha egy-egy kimaradó frissítés belefér. A `2` ezen az MQTT-kapcsolaton pontosan egyszeri kézbesítést kér, több protokollüzenet árán. |
 | `mqtt.username_env`, `mqtt.password_env` | Környezeti változók nevei, alapból nincsenek megadva | Ha a folyamat a környezetéből kapja a hitelesítő adatokat, adj meg például `BACKUP_MQTT_USERNAME` és `BACKUP_MQTT_PASSWORD` változónevet. A kliens csak azt a hitelesítő adatot küldi el, amelyhez megadtál egy változót vagy fájlt. Ha jelszót adsz meg, felhasználónév is kell. |
-| `mqtt.username_file`, `mqtt.password_file` | Abszolút útvonalak a hoston, alapból nincsenek megadva | Ha a hitelesítő adatokat privát, egysoros fájlokként mountolod, használhatod például a `/srv/docker-backup-secrets/mqtt-user` és a `/srv/docker-backup-secrets/mqtt-password` útvonalat. Adatonként legfeljebb egy forrást adj meg. Ha sem fájlt, sem változót nem adsz meg egy adathoz, a kliens azt nem küldi el. |
+| `mqtt.username_file`, `mqtt.password_file` | Abszolút útvonalak a hoston, alapból nincsenek megadva | Ha a hitelesítő adatokat privát, egysoros fájlokként mountolod, használhatod például a `/srv/backupeverything/secrets/mqtt-user` és a `/srv/backupeverything/secrets/mqtt-password` útvonalat. Adatonként legfeljebb egy forrást adj meg. Ha sem fájlt, sem változót nem adsz meg egy adathoz, a kliens azt nem küldi el. |
 | `mqtt.timeout_seconds` | Egész szám, 1–60, alapból `5` | Ha a broker lassan nyugtázza az üzeneteket, beállíthatsz `10` másodpercet. Kihagyva egy normál küldési kísérletre öt másodperc jut. Az ismételt indításról szóló eseményeknél legfeljebb két másodperc a korlát. |
 | `mqtt.attempts` | Egész szám, 1–5, alapból `2` | Akadozó hálózaton adj meg `3` próbálkozást a rendes állapotjelentésekhez. Alapból jelentésenként kétszer próbálkozik a program. Ismételt indításról szóló eseményt egyszer próbál elküldeni. |
 | `mqtt.tls.enabled` | Logikai érték, `false` | TLS-es brokernél állítsd `true`-ra, hogy titkosítva menjenek a jelentések és a hitelesítő adatok. A TLS a broker azonosságát is ellenőrzi. Az alapértelmezett `false` titkosítatlan kapcsolatot használ. |
-| `mqtt.tls.ca_file` | Abszolút útvonal a hoston, alapból nincs megadva | Ha a broker tanúsítványát privát CA adta ki, adj meg egy PEM-csomagot, például `/srv/docker-backup-secrets/broker-ca.pem` útvonalon. Ehhez TLS kell. Kihagyva a kliens a rendszer megbízható tanúsítványait használja. |
+| `mqtt.tls.ca_file` | Abszolút útvonal a hoston, alapból nincs megadva | Ha a broker tanúsítványát privát CA adta ki, adj meg egy PEM-csomagot, például `/srv/backupeverything/secrets/broker-ca.pem` útvonalon. Ehhez TLS kell. Kihagyva a kliens a rendszer megbízható tanúsítványait használja. |
 
 ### Környezeti változók
 
@@ -372,8 +392,8 @@ A helyi adatútvonalak a mountolt könyvtárfán belül abszolútak. Szóköz le
 | `HOST_ROOT` | `/host` | Linuxon közvetlen futtatáshoz add meg a `HOST_ROOT=''` értéket. Ezzel a YAML-beli `/srv/photos` a hoston is `/srv/photos`. Alapbeállításnál a program ugyanezt az útvonalat a `/host` alatt keresi. |
 | `BACKUP_HOST_ROOT` | `/` | Ha csak a `/mnt` alatt lévő könyvtárakra van szükség, a Compose `.env` fájljában add meg a `BACKUP_HOST_ROOT=/mnt` értéket. A könyvtárnak már léteznie kell. A YAML-beli `/srv/photos` ilyenkor a hoston a `/mnt/srv/photos`. Kihagyva a Compose a host teljes `/` könyvtárát átadja a konténernek. |
 | `BACKUP_CONFIG` | `/app/config.yaml` | Ha közvetlenül Linuxon futtatsz, és a konfiguráció a repository gyökérkönyvtárában van, használd a `BACKUP_CONFIG="$PWD/config.yaml"` értéket. Az alapérték a konténerben használt útvonal. A parancssori `--config` minden esetben felülírja. |
-| `BACKUP_STATE_DIR` | `/app/state` | Közvetlen Linux-futtatásnál a `BACKUP_STATE_DIR="$HOME/.local/state/docker-backup/state"` a mentést futtató felhasználó saját könyvtárába teszi a lockfájlokat, a jelentéseket és alapbeállításnál a logokat. A könyvtár tulajdonosa a mentést futtató felhasználó legyen. A Compose az alapértelmezett útvonalra mountolja az állapotot tároló named volume-ot. |
-| `BACKUP_RUN_DIR` | `/app/run` | Közvetlen Linux-futtatásnál megadhatod a `BACKUP_RUN_DIR="$HOME/.local/state/docker-backup/run"` értéket. Ebben a privát, írható könyvtárban tartja az ütemező a konfiguráció snapshotját, a crontabot, a PID-et és a saját lockját. A `BACKUP_STATE_DIR`-től eltérő könyvtárat adj meg. A szolgáltatás alapból az `/app/run` útvonalon tartja ezeket. |
+| `BACKUP_STATE_DIR` | `/app/state` | Közvetlen Linux-futtatásnál a `BACKUP_STATE_DIR="$HOME/.local/state/backupeverything/state"` a mentést futtató felhasználó saját könyvtárába teszi a lockfájlokat, a jelentéseket és alapbeállításnál a logokat. A könyvtár tulajdonosa a mentést futtató felhasználó legyen. A Compose az alapértelmezett útvonalra mountolja az állapotot tároló named volume-ot. |
+| `BACKUP_RUN_DIR` | `/app/run` | Közvetlen Linux-futtatásnál megadhatod a `BACKUP_RUN_DIR="$HOME/.local/state/backupeverything/run"` értéket. Ebben a privát, írható könyvtárban tartja az ütemező a konfiguráció snapshotját, a crontabot, a PID-et és a saját lockját. A `BACKUP_STATE_DIR`-től eltérő könyvtárat adj meg. A szolgáltatás alapból az `/app/run` útvonalon tartja ezeket. |
 | `TZ` | `UTC`, ha hiányzik | Add meg a folyamat környezetében például a `TZ=Europe/Budapest` beállítást. Ha a YAML-ban beállítod a `timezone` értékét, az elsőbbséget élvez. Ha egyik sincs megadva, az ütemezés és az időbélyegek UTC-t használnak. |
 | Az `mqtt.*_env` mezőkben megadott változók | Alapból nincsenek megadva | Ha a YAML hivatkozik rájuk, adj nekik egysoros értéket. Ilyen változó lehet a `BACKUP_MQTT_USERNAME` és a `BACKUP_MQTT_PASSWORD`. Ha egy hivatkozott változó hiányzik vagy üres, az MQTT-küldés meghiúsul. |
 
@@ -528,7 +548,7 @@ Az alábbi parancsokkal a gyorsindítás mintaadataiból először egy fájlt, m
 
 ```bash
 restore_dir=$(mktemp -d)
-mirror="$PWD/demo-host/srv/docker-backup-demo/backups/documents/srv/docker-backup-demo/source"
+mirror="$PWD/demo-host/srv/backupeverything/backups/documents/srv/backupeverything/source"
 mkdir -p "$restore_dir/file" "$restore_dir/tree"
 sudo cp --preserve=timestamps -- "$mirror/hello.txt" "$restore_dir/file/"
 sudo rsync -a --numeric-ids -- "$mirror/" "$restore_dir/tree/"
@@ -543,7 +563,7 @@ Listázd az archívumokat, és válaszd ki, melyikből szeretnél visszaállíta
 
 ```bash
 docker compose run --rm backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
-  backup@backup-server 'find /srv/docker-backup/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
+  backup@backup-server 'find /srv/backupeverything/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
 read -r -p 'Remote archive path: ' remote_archive
 remote_restore=$(mktemp -d)
 docker compose run --rm -T -v "$remote_restore:/restore" backup \
@@ -641,7 +661,7 @@ Először nézd meg a konténert, a friss logokat és a mentési feladatok álla
 Közvetlen Linux-futtatáshoz telepítsd a szükséges eszközöket. A mentéshez Bash 5 vagy újabb verzió, GNU coreutils, GNU findutils, GNU tar/gzip, util-linux, procps, rsync, OpenSSH-kliens, jq, tzdata, Mike Farah-féle yq v4 és Supercronic kell. Ha MQTT-t használsz, telepítsd a mosquitto-clients csomagot is. Docker CLI akkor kell, ha valamelyik elő- vagy utóparancs a Dockert hívja. A rögzített yq- és Supercronic-verziókat a SHA-256 lenyomatukkal együtt a [Dockerfile](Dockerfile) tartalmazza. Közvetlen futtatáskor a program a host útvonalait és a futtató felhasználó jogosultságait használja.
 
 ```bash
-state_root="${XDG_STATE_HOME:-$HOME/.local/state}/docker-backup"
+state_root="${XDG_STATE_HOME:-$HOME/.local/state}/backupeverything"
 export HOST_ROOT=''
 export BACKUP_CONFIG="$PWD/config.yaml"
 export BACKUP_STATE_DIR="$state_root/state"
@@ -664,8 +684,16 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-A teszthez készült Docker image-ben van Bats és ShellCheck, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A Docker-teszteket Linux hoston futtasd, ahol Bats, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is.
+Mindkét tesztimage-ben van Bats, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A ShellCheck a modern tesztimage része. A Docker-teszteket Linux hoston futtasd, ahol Bats, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is. A CI mindkét buildet egy aktuális Docker-verzión teszteli. Verziótag esetén a külön release workflow az alapértelmezett image-et építi meg amd64-re és arm64-re.
 
-A CI ellenőrzi a YAML-t, futtatja a ShellChecket, az egység- és integrációs teszteket, és helyben felépíti az image-eket. Amikor egy karbantartó új verziótaget pushol, a külön release workflow amd64-es és arm64-es image-eket épít a GHCR-re.
+Futtasd le ugyanezeket a teszteket a Docker Engine 19.03-as hoston is. Így a tényleges kernellel, seccomp profillal és Compose-verzióval ellenőrizheted a működést, a Docker socketet használó hook pedig az API-verzió egyeztetését is próbára teszi. A tesztek elkülönített mintaadatokkal dolgoznak.
+
+```bash
+export BACKUP_BASE_IMAGE=rockylinux/rockylinux:8 DOCKER_BUILDKIT=0
+docker build --target runtime --build-arg BACKUP_BASE_IMAGE -t backupeverything:legacy .
+docker build --target test --build-arg BACKUP_BASE_IMAGE -t backupeverything:legacy-test .
+docker run --rm backupeverything:legacy-test
+BACKUP_TEST_IMAGE=backupeverything:legacy bats --print-output-on-failure tests/docker
+```
 
 A Bash vezérli a mentéshez használt eszközöket. A YAML-t a yq olvassa be, a jq ellenőrzi és JSON-ná alakítja az adatokat. A futások állapota privát volume-on van, a program atomikusan cseréli a JSON-fájlokat. A biztonsági és működési döntések a [DESIGN.md](DESIGN.md) fájlban, a kiadások előzményei a [CHANGELOG.md](CHANGELOG.md) fájlban olvashatók.

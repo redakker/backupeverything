@@ -1,5 +1,5 @@
 logging:
-  directory: /srv/docker-backup-demo/databases/logs
+  directory: /srv/backupeverything/databases/logs
 defaults:
   archive:
     enabled: true
@@ -9,11 +9,11 @@ defaults:
 jobs:
   - name: mariadb
     schedule: "0 2 * * *"
-    sources: [/srv/docker-backup-demo/databases/exports/mariadb/backup.sql]
-    destination: /srv/docker-backup-demo/databases/backups/mariadb
+    sources: [/srv/backupeverything/databases/exports/mariadb/backup.sql]
+    destination: /srv/backupeverything/databases/backups/mariadb
     force: true
     archive:
-      directory: /srv/docker-backup-demo/databases/archives/mariadb
+      directory: /srv/backupeverything/databases/archives/mariadb
       force: true
     pre_commands:
       - command: |
@@ -27,11 +27,11 @@ jobs:
         timeout_seconds: 1800
   - name: mysql
     schedule: "15 2 * * *"
-    sources: [/srv/docker-backup-demo/databases/exports/mysql/backup.sql]
-    destination: /srv/docker-backup-demo/databases/backups/mysql
+    sources: [/srv/backupeverything/databases/exports/mysql/backup.sql]
+    destination: /srv/backupeverything/databases/backups/mysql
     force: true
     archive:
-      directory: /srv/docker-backup-demo/databases/archives/mysql
+      directory: /srv/backupeverything/databases/archives/mysql
       force: true
     pre_commands:
       - command: |
@@ -45,11 +45,11 @@ jobs:
         timeout_seconds: 1800
   - name: postgres
     schedule: "30 2 * * *"
-    sources: [/srv/docker-backup-demo/databases/exports/postgres/backup.sql]
-    destination: /srv/docker-backup-demo/databases/backups/postgres
+    sources: [/srv/backupeverything/databases/exports/postgres/backup.sql]
+    destination: /srv/backupeverything/databases/backups/postgres
     force: true
     archive:
-      directory: /srv/docker-backup-demo/databases/archives/postgres
+      directory: /srv/backupeverything/databases/archives/postgres
       force: true
     pre_commands:
       - command: |
@@ -64,11 +64,11 @@ jobs:
         timeout_seconds: 1800
   - name: sqlite
     schedule: "45 2 * * *"
-    sources: [/srv/docker-backup-demo/databases/exports/sqlite/backup.sql]
-    destination: /srv/docker-backup-demo/databases/backups/sqlite
+    sources: [/srv/backupeverything/databases/exports/sqlite/backup.sql]
+    destination: /srv/backupeverything/databases/backups/sqlite
     force: true
     archive:
-      directory: /srv/docker-backup-demo/databases/archives/sqlite
+      directory: /srv/backupeverything/databases/archives/sqlite
       force: true
     pre_commands:
       - |

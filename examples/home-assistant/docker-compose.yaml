@@ -2,6 +2,9 @@ services:
   backup:
     build:
       context: ../..
+      target: runtime
+      args:
+        BACKUP_BASE_IMAGE: ${BACKUP_BASE_IMAGE:-debian:trixie-slim}
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
@@ -11,19 +14,19 @@ services:
       HOST_ROOT: /host
     volumes:
       - type: bind
-        source: /srv/docker-backup-demo/home-assistant/source
-        target: /host/srv/docker-backup-demo/home-assistant/source
+        source: /srv/backupeverything/home-assistant/source
+        target: /host/srv/backupeverything/home-assistant/source
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/home-assistant/backups
-        target: /host/srv/docker-backup-demo/home-assistant/backups
+        source: /srv/backupeverything/home-assistant/backups
+        target: /host/srv/backupeverything/home-assistant/backups
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/home-assistant/logs
-        target: /host/srv/docker-backup-demo/home-assistant/logs
+        source: /srv/backupeverything/home-assistant/logs
+        target: /host/srv/backupeverything/home-assistant/logs
         bind:
           create_host_path: false
       - type: bind

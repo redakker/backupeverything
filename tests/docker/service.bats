@@ -127,6 +127,25 @@ YAML
     check_mirror documents
 }
 
+@test "backup hooks can use the host Docker socket for version and exec" {
+    [ -S /var/run/docker.sock ] || skip 'requires a local Docker socket'
+    sed -i 's/^    schedule:.*/    schedule: "0 0 29 2 *"/' "$TEST_ROOT/config.yaml"
+    cat >> "$TEST_ROOT/config.yaml" <<YAML
+    pre_commands:
+      - |
+        set -e
+        docker version --format '{{.Server.APIVersion}}'
+        printf 'socket hook ran\n' | docker exec -i --user 0 $CONTAINER sh -c 'cat'
+YAML
+    docker run -d --init --name "$CONTAINER" "${volumes[@]}" \
+        --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock,readonly "$IMAGE"
+    await_health
+    run docker exec "$CONTAINER" backup --job documents
+    [ "$status" -eq 0 ]
+    [[ $output == *'socket hook ran'* ]]
+    check_mirror documents
+}
+
 @test "missing and read-only destination mounts fail without writing a mirror" {
     local -a common=("${volumes[0]}" "${volumes[1]}" "${volumes[4]}" "${volumes[5]}" "${volumes[6]}" "${volumes[7]}" "${volumes[8]}" "${volumes[9]}")
     run docker run --rm "${common[@]}" "$IMAGE" backup --job documents

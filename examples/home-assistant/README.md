@@ -7,7 +7,7 @@ The service backs up `source` daily at 03:00 and publishes its job and aggregate
 Point the read-only source bind at existing data or prepare an optional sample source.
 
 ```bash
-base=/srv/docker-backup-demo/home-assistant
+base=/srv/backupeverything/home-assistant
 sudo install -d "$base/source"
 printf 'Test document\n' | sudo tee "$base/source/example.txt"
 ```
@@ -20,8 +20,8 @@ chmod 0600 .env
 Set the broker hostname in `config.yaml` and fill in the broker credentials in `.env`. Configure Home Assistant to use that broker and merge the keys in [home-assistant.yaml](home-assistant.yaml) into your configuration. If `automation: !include automations.yaml` is already configured, append the two automation list entries to that file. Check the entity ID in the overdue automation, especially if Home Assistant added a suffix.
 
 ```bash
-base=/srv/docker-backup-demo/home-assistant
-sudo install -d "/srv/docker-backup-demo/home-assistant/"{backups,logs}
+base=/srv/backupeverything/home-assistant
+sudo install -d "/srv/backupeverything/home-assistant/"{backups,logs}
 docker compose up -d --build
 docker compose exec backup backup --job documents
 sudo find "$base/backups/documents" -type f

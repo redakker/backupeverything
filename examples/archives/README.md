@@ -7,14 +7,14 @@ The `documents` job mirrors `source` and creates a verified tar.gz every day at 
 Use an existing read-only source bind or prepare a sample source for the optional demo.
 
 ```bash
-base=/srv/docker-backup-demo/archives
+base=/srv/backupeverything/archives
 sudo install -d "$base/source"
 printf 'Test document\n' | sudo tee "$base/source/example.txt"
 ```
 
 ```bash
-base=/srv/docker-backup-demo/archives
-sudo install -d "/srv/docker-backup-demo/archives/"{backups,archives,logs}
+base=/srv/backupeverything/archives
+sudo install -d "/srv/backupeverything/archives/"{backups,archives,logs}
 docker compose up -d --build
 docker compose exec backup backup --job documents
 sudo find "$base/archives/documents" -name 'documents_*.tar.gz' -exec tar -tzf '{}' \;

@@ -2,6 +2,9 @@ services:
   backup:
     build:
       context: ../..
+      target: runtime
+      args:
+        BACKUP_BASE_IMAGE: ${BACKUP_BASE_IMAGE:-debian:trixie-slim}
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
@@ -10,24 +13,24 @@ services:
       HOST_ROOT: /host
     volumes:
       - type: bind
-        source: /srv/docker-backup-demo/external-drive/source
-        target: /host/srv/docker-backup-demo/external-drive/source
+        source: /srv/backupeverything/external-drive/source
+        target: /host/srv/backupeverything/external-drive/source
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/external-drive/backups
-        target: /host/srv/docker-backup-demo/external-drive/backups
+        source: /srv/backupeverything/external-drive/backups
+        target: /host/srv/backupeverything/external-drive/backups
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/external-drive/archives
-        target: /host/srv/docker-backup-demo/external-drive/archives
+        source: /srv/backupeverything/external-drive/archives
+        target: /host/srv/backupeverything/external-drive/archives
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/external-drive/logs
-        target: /host/srv/docker-backup-demo/external-drive/logs
+        source: /srv/backupeverything/external-drive/logs
+        target: /host/srv/backupeverything/external-drive/logs
         bind:
           create_host_path: false
       - type: bind

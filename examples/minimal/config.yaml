@@ -2,6 +2,6 @@ jobs:
   - name: documents
     schedule: "0 * * * *"
     sources:
-      - /srv/docker-backup-demo/source
-    destination: /srv/docker-backup-demo/backups/documents
+      - /srv/backupeverything/source
+    destination: /srv/backupeverything/backups/documents
     # force: true

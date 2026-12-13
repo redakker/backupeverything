@@ -91,7 +91,8 @@ SH
 
 @test "MQTT publishes authenticated retained job and combined status payloads" {
     export FIXTURE_USER=tester FIXTURE_PASSWORD='only a test password'
-    mosquitto_passwd -b -c "$TEST_ROOT/passwords" "$FIXTURE_USER" "$FIXTURE_PASSWORD"
+    : > "$TEST_ROOT/passwords"
+    mosquitto_passwd -b "$TEST_ROOT/passwords" "$FIXTURE_USER" "$FIXTURE_PASSWORD"
     cat > "$TEST_ROOT/broker.conf" <<CONF
 user $(id -un)
 listener 18893 127.0.0.1
@@ -133,21 +134,23 @@ CONF
     export BROKER_CA=$TEST_ROOT/ca.pem SECRET_USER=$TEST_ROOT/mqtt-user SECRET_PASSWORD=$TEST_ROOT/mqtt-password
     printf 'tester\n' > "$SECRET_USER"
     printf 'fixture TLS password\n' > "$SECRET_PASSWORD"
-    mosquitto_passwd -b -c "$TEST_ROOT/passwords" tester 'fixture TLS password'
-    openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj '/CN=localhost' \
+    : > "$TEST_ROOT/passwords"
+    mosquitto_passwd -b "$TEST_ROOT/passwords" tester 'fixture TLS password'
+    openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
         -addext 'subjectAltName=DNS:localhost' -keyout "$TEST_ROOT/key.pem" -out "$BROKER_CA" >/dev/null 2>&1
     cat > "$TEST_ROOT/broker.conf" <<CONF
 user $(id -un)
 listener 18895 127.0.0.1
 allow_anonymous false
 password_file $TEST_ROOT/passwords
+cafile $BROKER_CA
 certfile $BROKER_CA
 keyfile $TEST_ROOT/key.pem
 CONF
     mosquitto -c "$TEST_ROOT/broker.conf" > "$TEST_ROOT/broker.log" 2>&1 3>&- &
     TEST_SERVER=$!
     for ((i=0;i<30;i++)); do
-        if mosquitto_pub -h localhost -p 18895 --cafile "$BROKER_CA" -u tester -P 'fixture TLS password' \
+        if timeout 1s mosquitto_pub -h localhost -p 18895 --cafile "$BROKER_CA" -u tester -P 'fixture TLS password' \
             -t fixture/ready -n 2>/dev/null; then break; fi
         sleep .1
     done
@@ -157,7 +160,7 @@ CONF
     run "${BACKUP[@]}" --job documents
     [ "$status" -eq 0 ]
     [[ $output != *'MQTT publish failed'* ]]
-    run mosquitto_sub -h localhost -p 18895 --cafile "$BROKER_CA" -u tester -P 'fixture TLS password' \
+    run timeout 5s mosquitto_sub -h localhost -p 18895 --cafile "$BROKER_CA" -u tester -P 'fixture TLS password' \
         -W 3 -C 1 -t fixture/tls/jobs/documents
     [ "$status" -eq 0 ]
     jq -e '.status == "success"' <<< "$output"

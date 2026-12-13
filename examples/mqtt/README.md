@@ -7,7 +7,7 @@ The `documents` job mirrors `source` daily at 03:00 and publishes to `backup/dem
 Point the read-only source bind at existing data or prepare an optional sample source.
 
 ```bash
-base=/srv/docker-backup-demo/mqtt
+base=/srv/backupeverything/mqtt
 sudo install -d "$base/source"
 printf 'Test document\n' | sudo tee "$base/source/example.txt"
 ```
@@ -20,8 +20,8 @@ chmod 0600 .env
 Set `host` in `config.yaml` to the actual broker address and fill in the credentials in `.env`. Use TLS if the link needs transport protection and follow the [MQTT guide](../../README.md#mqtt-monitoring) for CA and port configuration.
 
 ```bash
-base=/srv/docker-backup-demo/mqtt
-sudo install -d "/srv/docker-backup-demo/mqtt/"{backups,logs}
+base=/srv/backupeverything/mqtt
+sudo install -d "/srv/backupeverything/mqtt/"{backups,logs}
 docker compose up -d --build
 docker compose exec backup backup --job documents
 docker compose logs --tail=80 backup

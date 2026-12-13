@@ -1,22 +1,22 @@
 logging:
-  directory: /srv/docker-backup-demo/external-drive/logs
+  directory: /srv/backupeverything/external-drive/logs
 jobs:
   - name: documents
     schedule: "0 3 * * *"
-    sources: [/srv/docker-backup-demo/external-drive/source]
-    destination: /srv/docker-backup-demo/external-drive/backups/documents
+    sources: [/srv/backupeverything/external-drive/source]
+    destination: /srv/backupeverything/external-drive/backups/documents
     force: true
     archive:
       enabled: true
-      directory: /srv/docker-backup-demo/external-drive/archives/documents
+      directory: /srv/backupeverything/external-drive/archives/documents
       force: true
       retention_count: 5
     copies:
       - name: external-ssd
-        destination: /mnt/backup-ssd/docker-backup
+        destination: /mnt/backup-ssd/backupeverything
         force: true
         required_mount: /mnt/backup-ssd
         sentinel:
-          path: /mnt/backup-ssd/.docker-backup-drive
+          path: /mnt/backup-ssd/.backupeverything-drive
           value: demo-backup-ssd-01
         retention_count: 10

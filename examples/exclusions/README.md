@@ -7,7 +7,7 @@ The `application` job mirrors `source` into `backups/application/source` daily a
 Prepare a sample source for the optional deletion demo below.
 
 ```bash
-base=/srv/docker-backup-demo/exclusions
+base=/srv/backupeverything/exclusions
 sudo install -d "$base/source"
 printf 'temporary demo file\n' | sudo tee "$base/source/remove-me.txt"
 ```
@@ -15,8 +15,8 @@ printf 'temporary demo file\n' | sudo tee "$base/source/remove-me.txt"
 Start the service with `docker compose up -d --build`. To observe scoped deletion using the sample file, run the remaining commands.
 
 ```bash
-base=/srv/docker-backup-demo/exclusions
-sudo install -d "/srv/docker-backup-demo/exclusions/"{backups,logs}
+base=/srv/backupeverything/exclusions
+sudo install -d "/srv/backupeverything/exclusions/"{backups,logs}
 docker compose up -d --build
 docker compose exec backup backup --job application
 sudo rm -- "$base/source/remove-me.txt"

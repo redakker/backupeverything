@@ -5,7 +5,7 @@ Run the commands from this directory. The supplied `docker-compose.yaml` and `co
 The four jobs export MariaDB at 02:00, MySQL at 02:15, PostgreSQL at 02:30, and SQLite at 02:45. Each writes one `backup.sql` mirror and keeps seven completed archives. The example uses the Docker socket for `docker exec`. Prepare the read-only export bind before startup so the application containers have a place to write their dumps.
 
 ```bash
-base=/srv/docker-backup-demo/databases
+base=/srv/backupeverything/databases
 sudo install -d "$base/exports/"{mariadb,mysql,postgres,sqlite}
 ```
 
@@ -13,15 +13,15 @@ Configure the existing application containers with these bind mounts before depl
 
 | Container | Host source mounted at `/exports` (read-write) | Extra requirements |
 | --- | --- | --- |
-| `mariadb` | `/srv/docker-backup-demo/databases/exports/mariadb` | `mariadb-dump` and a private read-only `/run/secrets/backup.cnf` client file |
-| `mysql` | `/srv/docker-backup-demo/databases/exports/mysql` | `mysqldump` and the same client-file arrangement |
-| `postgres` | `/srv/docker-backup-demo/databases/exports/postgres` | `pg_dump` and local auth or a mode-0600 `.pgpass`. Set `POSTGRES_USER` or `POSTGRES_DB` for a custom role or database. |
-| `application` | `/srv/docker-backup-demo/databases/exports/sqlite` | The SQLite CLI and the existing database at `/db/application.db` |
+| `mariadb` | `/srv/backupeverything/databases/exports/mariadb` | `mariadb-dump` and a private read-only `/run/secrets/backup.cnf` client file |
+| `mysql` | `/srv/backupeverything/databases/exports/mysql` | `mysqldump` and the same client-file arrangement |
+| `postgres` | `/srv/backupeverything/databases/exports/postgres` | `pg_dump` and local auth or a mode-0600 `.pgpass`. Set `POSTGRES_USER` or `POSTGRES_DB` for a custom role or database. |
+| `application` | `/srv/backupeverything/databases/exports/sqlite` | The SQLite CLI and the existing database at `/db/application.db` |
 
 Grant each export directory to the account that writes inside that container. For PostgreSQL use the numeric identity from `docker exec postgres id postgres`. MariaDB and MySQL option files use a `[client]` section with `user` and `password` obtained from the deployment's secret store. Use accounts with the required dump privileges.
 
 ```bash
-sudo install -d "/srv/docker-backup-demo/databases/"{backups,archives,logs}
+sudo install -d "/srv/backupeverything/databases/"{backups,archives,logs}
 docker compose up -d --build
 docker compose exec backup backup --job mariadb
 docker compose exec backup backup --all

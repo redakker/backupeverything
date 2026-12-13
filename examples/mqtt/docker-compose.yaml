@@ -2,6 +2,9 @@ services:
   backup:
     build:
       context: ../..
+      target: runtime
+      args:
+        BACKUP_BASE_IMAGE: ${BACKUP_BASE_IMAGE:-debian:trixie-slim}
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
@@ -11,19 +14,19 @@ services:
       HOST_ROOT: /host
     volumes:
       - type: bind
-        source: /srv/docker-backup-demo/mqtt/source
-        target: /host/srv/docker-backup-demo/mqtt/source
+        source: /srv/backupeverything/mqtt/source
+        target: /host/srv/backupeverything/mqtt/source
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/mqtt/backups
-        target: /host/srv/docker-backup-demo/mqtt/backups
+        source: /srv/backupeverything/mqtt/backups
+        target: /host/srv/backupeverything/mqtt/backups
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/mqtt/logs
-        target: /host/srv/docker-backup-demo/mqtt/logs
+        source: /srv/backupeverything/mqtt/logs
+        target: /host/srv/backupeverything/mqtt/logs
         bind:
           create_host_path: false
       - type: bind

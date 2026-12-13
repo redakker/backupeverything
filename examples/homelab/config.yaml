@@ -1,7 +1,7 @@
 name: homelab
 timezone: Europe/Budapest
 logging:
-  directory: /srv/docker-backup-demo/homelab/logs
+  directory: /srv/backupeverything/homelab/logs
   retention_days: 14
 mqtt:
   enabled: true
@@ -20,20 +20,20 @@ defaults:
 jobs:
   - name: documents
     schedule: "*/30 * * * *"
-    sources: [/srv/docker-backup-demo/homelab/source/documents]
-    destination: /srv/docker-backup-demo/homelab/backups/documents
+    sources: [/srv/backupeverything/homelab/source/documents]
+    destination: /srv/backupeverything/homelab/backups/documents
     force: true
   - name: application
     schedule: "0 3 * * *"
-    sources: [/srv/docker-backup-demo/homelab/source/application]
-    destination: /srv/docker-backup-demo/homelab/backups/application
+    sources: [/srv/backupeverything/homelab/source/application]
+    destination: /srv/backupeverything/homelab/backups/application
     force: true
     exclude: [".git/", "cache/", "*.tmp"]
     sync:
       delete: true
     archive:
       enabled: true
-      directory: /srv/docker-backup-demo/homelab/archives/application
+      directory: /srv/backupeverything/homelab/archives/application
       force: true
     copies:
       - name: external
@@ -41,21 +41,21 @@ jobs:
         force: true
         required_mount: /mnt/backup-ssd
         sentinel:
-          path: /mnt/backup-ssd/.docker-backup-drive
+          path: /mnt/backup-ssd/.backupeverything-drive
           value: demo-backup-ssd-01
         retention_count: 10
       - name: offsite
-        destination: backup@backup-server:/srv/docker-backup/homelab
+        destination: backup@backup-server:/srv/backupeverything/homelab
         retention_count: 21
   - name: database
     schedule: "0 */2 * * *"
-    sources: [/srv/docker-backup-demo/homelab/exports/backup.sql]
-    destination: /srv/docker-backup-demo/homelab/backups/database
+    sources: [/srv/backupeverything/homelab/exports/backup.sql]
+    destination: /srv/backupeverything/homelab/backups/database
     force: true
     preserve_path: false
     archive:
       enabled: true
-      directory: /srv/docker-backup-demo/homelab/archives/database
+      directory: /srv/backupeverything/homelab/archives/database
       force: true
       retention_count: 12
     pre_commands:

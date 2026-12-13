@@ -1,11 +1,11 @@
 logging:
-  directory: /srv/docker-backup-demo/exclusions/logs
+  directory: /srv/backupeverything/exclusions/logs
 jobs:
   - name: application
     schedule: "0 2 * * *"
-    sources: [/srv/docker-backup-demo/exclusions/source]
+    sources: [/srv/backupeverything/exclusions/source]
     preserve_path: false
-    destination: /srv/docker-backup-demo/exclusions/backups/application
+    destination: /srv/backupeverything/exclusions/backups/application
     force: true
     exclude: [".git/", "/cache/***", "*.tmp"]
     sync:

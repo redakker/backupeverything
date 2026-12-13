@@ -2,6 +2,9 @@ services:
   backup:
     build:
       context: ../..
+      target: runtime
+      args:
+        BACKUP_BASE_IMAGE: ${BACKUP_BASE_IMAGE:-debian:trixie-slim}
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
@@ -11,30 +14,30 @@ services:
       HOST_ROOT: /host
     volumes:
       - type: bind
-        source: /srv/docker-backup-demo/homelab/source
-        target: /host/srv/docker-backup-demo/homelab/source
+        source: /srv/backupeverything/homelab/source
+        target: /host/srv/backupeverything/homelab/source
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/homelab/exports
-        target: /host/srv/docker-backup-demo/homelab/exports
+        source: /srv/backupeverything/homelab/exports
+        target: /host/srv/backupeverything/homelab/exports
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/homelab/backups
-        target: /host/srv/docker-backup-demo/homelab/backups
+        source: /srv/backupeverything/homelab/backups
+        target: /host/srv/backupeverything/homelab/backups
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/homelab/archives
-        target: /host/srv/docker-backup-demo/homelab/archives
+        source: /srv/backupeverything/homelab/archives
+        target: /host/srv/backupeverything/homelab/archives
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/docker-backup-demo/homelab/logs
-        target: /host/srv/docker-backup-demo/homelab/logs
+        source: /srv/backupeverything/homelab/logs
+        target: /host/srv/backupeverything/homelab/logs
         bind:
           create_host_path: false
       - type: bind

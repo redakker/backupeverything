@@ -7,7 +7,7 @@ At 03:00 the `documents` job mirrors `source` and keeps five local archives. It 
 Point the source bind at existing data or prepare an optional sample source.
 
 ```bash
-base=/srv/docker-backup-demo/remote-backup
+base=/srv/backupeverything/remote-backup
 sudo install -d "$base/source"
 printf 'Test document\n' | sudo tee "$base/source/example.txt"
 ```
@@ -19,7 +19,7 @@ install -d -m 0700 ssh
 ssh-keygen -t ed25519 -N '' -f ssh/id_ed25519
 ```
 
-Authorize `ssh/id_ed25519.pub` for the dedicated remote user `backup`. On the remote server, create `/srv/docker-backup/remote` with that user as owner, mode 0700. Install OpenSSH server, rsync, Bash, and GNU coreutils there. Put the server key confirmed through an independent trusted channel into `ssh/known_hosts` under the name `backup-server`. Create `ssh/config` and replace `actual.server.example` with the server name.
+Authorize `ssh/id_ed25519.pub` for the dedicated remote user `backup`. On the remote server, create `/srv/backupeverything/remote` with that user as owner, mode 0700. Install OpenSSH server, rsync, Bash, and GNU coreutils there. Put the server key confirmed through an independent trusted channel into `ssh/known_hosts` under the name `backup-server`. Create `ssh/config` and replace `actual.server.example` with the server name.
 
 ```sshconfig
 Host backup-server
@@ -31,16 +31,16 @@ Host backup-server
 
 ```bash
 chmod 0600 ssh/config ssh/known_hosts
-sudo install -d "/srv/docker-backup-demo/remote-backup/"{backups,archives,logs}
+sudo install -d "/srv/backupeverything/remote-backup/"{backups,archives,logs}
 docker compose up -d --build
 ```
 
 Optionally check the SSH connection and verify a manual backup.
 
 ```bash
-docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'test -w /srv/docker-backup/remote && command -v rsync bash sha256sum df'
+docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'test -w /srv/backupeverything/remote && command -v rsync bash sha256sum df'
 docker compose exec backup backup --job documents
-docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'find /srv/docker-backup/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
+docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'find /srv/backupeverything/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
 ```
 
 A connection, transfer, or verification error leaves previous remote archives in place and the job reports partial. A separate local primary archive remains available.

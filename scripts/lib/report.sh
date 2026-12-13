@@ -138,7 +138,7 @@ mqtt_publish() (
         fi
         args+=(--cafile "$key")
     fi
-    # Mosquitto 2.0 reads credentials from this private configuration file.
+    # Mosquitto reads credentials from this private configuration file.
     # Isolate it from any ambient mosquitto_pub configuration.
     conf=$(mktemp -d) || return 1
     trap 'rm -f -- "$conf/mosquitto_pub"; rmdir -- "$conf"' EXIT

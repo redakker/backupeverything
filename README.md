@@ -1,8 +1,8 @@
-# Docker Backup
+# backupeverything
 
 English · [Magyar](README.hu.md)
 
-Docker Backup mirrors Linux files and directories with rsync. Configure sources, destinations, and schedules in `config.yaml`. The same file can define database exports, archives, and monitoring.
+backupeverything mirrors Linux files and directories with rsync. Configure sources, destinations, and schedules in `config.yaml`. The same file can define database exports, archives, and monitoring.
 
 ## Contents
 
@@ -43,8 +43,8 @@ jobs:
   - name: documents
     schedule: "0 * * * *"
     sources:
-      - /srv/docker-backup-demo/source
-    destination: /srv/docker-backup-demo/backups/documents
+      - /srv/backupeverything/source
+    destination: /srv/backupeverything/backups/documents
     # force: true
 ```
 
@@ -66,6 +66,23 @@ docker compose up -d --build
 
 Compose mounts `config.yaml` read-only and stores state and default run logs in a named volume. The supplied job runs at minute 0 of each hour in UTC.
 
+### Docker Engine 19.03
+
+The legacy build targets the amd64 host running Debian 9, Linux 4.9, Docker Engine 19.03.15 (API 1.40), and Docker Compose v2.20.3. Add this setting to the `.env` next to the Compose file, including when you deploy a selective example.
+
+```dotenv
+BACKUP_BASE_IMAGE=rockylinux/rockylinux:8
+```
+
+Use Docker’s classic builder and fetch current packages for each image update. Run the container with Docker’s default seccomp profile.
+
+```bash
+DOCKER_BUILDKIT=0 docker compose build --pull --no-cache backup
+docker compose up -d --no-build
+```
+
+On a modern host, omit `BACKUP_BASE_IMAGE` to use the default Debian Trixie image. See [DESIGN.md](DESIGN.md#docker-builds) for the base image and Docker CLI choices.
+
 ### Verifying the first backup
 
 Wait for the first scheduled run or run these optional checks from the checkout.
@@ -85,7 +102,7 @@ The dry run checks sources and destinations without creating anything. Look for 
 Use the minimal YAML as shipped and create an isolated demo tree under the checkout.
 
 ```bash
-demo="$PWD/demo-host/srv/docker-backup-demo"
+demo="$PWD/demo-host/srv/backupeverything"
 mkdir -p "$demo/source" "$demo/backups/documents"
 printf 'Hello from the source\n' > "$demo/source/hello.txt"
 realpath demo-host
@@ -95,7 +112,7 @@ Set `BACKUP_HOST_ROOT` to the printed path in `.env`, then start Compose. After 
 
 ```bash
 sudo cmp "$demo/source/hello.txt" \
-  "$demo/backups/documents/srv/docker-backup-demo/source/hello.txt"
+  "$demo/backups/documents/srv/backupeverything/source/hello.txt"
 ```
 
 ### Advanced usage
@@ -110,6 +127,9 @@ services:
   backup:
     build:
       context: .
+      target: runtime
+      args:
+        BACKUP_BASE_IMAGE: ${BACKUP_BASE_IMAGE:-debian:trixie-slim}
     init: true
     restart: unless-stopped
     stop_grace_period: 2m
@@ -193,7 +213,7 @@ Recreate the service with `docker compose up -d --force-recreate backup` after c
 
 ### External filesystems
 
-A Docker bind can point at an ordinary directory on the system disk even if an external drive or network share was expected there. Keep `bind.create_host_path: false` for these mounts and for any bind that depends on their identity. Confirm the filesystem is mounted on the host, then place a unique marker such as `/mnt/backup-ssd/.docker-backup-drive` on that filesystem. Set `required_mount` and `sentinel` on each source, mirror, archive, or local copy that relies on it. In Docker, the engine requires the exact mountpoint to be exposed and the sentinel to match on the same visible mount. Native Linux can verify an exact mountpoint without a sentinel. A sentinel by itself is also supported and must be on the mount covering the data path. [External drive example](examples/external-drive/README.md)
+A Docker bind can point at an ordinary directory on the system disk even if an external drive or network share was expected there. Keep `bind.create_host_path: false` for these mounts and for any bind that depends on their identity. Confirm the filesystem is mounted on the host, then place a unique marker such as `/mnt/backup-ssd/.backupeverything-drive` on that filesystem. Set `required_mount` and `sentinel` on each source, mirror, archive, or local copy that relies on it. In Docker, the engine requires the exact mountpoint to be exposed and the sentinel to match on the same visible mount. Native Linux can verify an exact mountpoint without a sentinel. A sentinel by itself is also supported and must be on the mount covering the data path. [External drive example](examples/external-drive/README.md)
 
 Default Docker bind propagation is private. A host filesystem mounted or remounted after container startup can leave the existing container bound to the old mount or to the directory underneath. Confirm the filesystem on the host with `findmnt --mountpoint /mnt/backup-ssd` and recreate the container. A marker proves the identity of the filesystem visible in the container. The host can still have moved to a different mount since creation. The engine rejects nested mounts inside a transfer tree and same-filesystem bind aliases that cause paths to overlap. Pick narrower roots for source trees with nested mounts.
 
@@ -333,11 +353,11 @@ Local data paths are absolute within the mounted tree, reject dot segments, and 
 | `mqtt.retain` | Boolean, `true` | Leave this enabled so a dashboard that reconnects can immediately get the last published job and aggregate reports. Set `false` for live-only updates. This stops marking new reports as retained and leaves any previously retained messages on the broker. |
 | `mqtt.qos` | Integer 0–2, `1` | The default `1` requests at-least-once delivery for status reports, so duplicates are possible. Use `0` for a test dashboard that can tolerate missed updates, or `2` to request exactly-once MQTT delivery at this hop with more protocol exchanges. |
 | `mqtt.username_env`, `mqtt.password_env` | Environment variable names, unset | Use `BACKUP_MQTT_USERNAME` and `BACKUP_MQTT_PASSWORD` if your deployment supplies credentials through the process environment. The fields name the variables. If neither source for a credential is configured, it is omitted from the connection. A password requires a username. |
-| `mqtt.username_file`, `mqtt.password_file` | Absolute host paths, unset | Use files such as `/srv/docker-backup-secrets/mqtt-user` and `/srv/docker-backup-secrets/mqtt-password` when credentials are mounted as private single-line files. Choose at most one source per credential. If neither a file nor a variable is configured for a credential, it is omitted from the connection. |
+| `mqtt.username_file`, `mqtt.password_file` | Absolute host paths, unset | Use files such as `/srv/backupeverything/secrets/mqtt-user` and `/srv/backupeverything/secrets/mqtt-password` when credentials are mounted as private single-line files. Choose at most one source per credential. If neither a file nor a variable is configured for a credential, it is omitted from the connection. |
 | `mqtt.timeout_seconds` | Integer 1–60, `5` | Set `10` if a slow broker needs more time to acknowledge a report. A normal publish attempt has five seconds by default. Duplicate-run events use at most two seconds. |
 | `mqtt.attempts` | Integer 1–5, `2` | Set `3` to give normal status reports more chances on an intermittent link. The default allows two attempts per report. Duplicate-run events are attempted once. |
 | `mqtt.tls.enabled` | Boolean, `false` | Set `true` for a TLS listener to encrypt reports and credentials and verify the broker's identity. With the default `false`, the MQTT connection is plaintext. |
-| `mqtt.tls.ca_file` | Absolute host path, unset | Use a PEM bundle such as `/srv/docker-backup-secrets/broker-ca.pem` if your broker uses a private CA. This requires TLS. If omitted, TLS uses the system trust store. |
+| `mqtt.tls.ca_file` | Absolute host path, unset | Use a PEM bundle such as `/srv/backupeverything/secrets/broker-ca.pem` if your broker uses a private CA. This requires TLS. If omitted, TLS uses the system trust store. |
 
 ### Environment variables
 
@@ -346,8 +366,8 @@ Local data paths are absolute within the mounted tree, reject dot segments, and 
 | `HOST_ROOT` | `/host` | Set `HOST_ROOT=''` for a direct Linux run so `/srv/photos` points to the host's `/srv/photos`. By default the process resolves that YAML path under `/host`. |
 | `BACKUP_HOST_ROOT` | `/` | Set `BACKUP_HOST_ROOT=/mnt` in Compose's `.env` to expose only that existing host tree. Then `/srv/photos` in YAML resolves to `/mnt/srv/photos` on the host. If omitted, the default Compose file exposes the host's `/`. |
 | `BACKUP_CONFIG` | `/app/config.yaml` | Set `BACKUP_CONFIG="$PWD/config.yaml"` when running directly on Linux with the config in your checkout. The default is the container's config path. CLI `--config` overrides it. |
-| `BACKUP_STATE_DIR` | `/app/state` | Set `BACKUP_STATE_DIR="$HOME/.local/state/docker-backup/state"` for a native run to keep locks, reports, and default run logs under the backup user's home directory. The backup user must own this path. Compose mounts the named state volume at the default path. |
-| `BACKUP_RUN_DIR` | `/app/run` | Set `BACKUP_RUN_DIR="$HOME/.local/state/docker-backup/run"` for a native scheduler that needs a private writable location for its snapshot, crontab, PID, and scheduler lock. Keep it separate from `BACKUP_STATE_DIR`. The service normally uses `/app/run`. |
+| `BACKUP_STATE_DIR` | `/app/state` | Set `BACKUP_STATE_DIR="$HOME/.local/state/backupeverything/state"` for a native run to keep locks, reports, and default run logs under the backup user's home directory. The backup user must own this path. Compose mounts the named state volume at the default path. |
+| `BACKUP_RUN_DIR` | `/app/run` | Set `BACKUP_RUN_DIR="$HOME/.local/state/backupeverything/run"` for a native scheduler that needs a private writable location for its snapshot, crontab, PID, and scheduler lock. Keep it separate from `BACKUP_STATE_DIR`. The service normally uses `/app/run`. |
 | `TZ` | `UTC` if missing | Set `TZ=Europe/Budapest` in the process environment when that should be the deployment's fallback timezone. A configured YAML `timezone` takes precedence. If both are omitted, the schedule and timestamps use UTC. |
 | Names specified by `mqtt.*_env` | Unset | Supply single-line credentials such as `BACKUP_MQTT_USERNAME` and `BACKUP_MQTT_PASSWORD` when the YAML refers to those names. A configured variable that is missing or empty causes MQTT publication to fail. |
 
@@ -475,7 +495,7 @@ These commands restore one file and then an entire directory from the optional q
 
 ```bash
 restore_dir=$(mktemp -d)
-mirror="$PWD/demo-host/srv/docker-backup-demo/backups/documents/srv/docker-backup-demo/source"
+mirror="$PWD/demo-host/srv/backupeverything/backups/documents/srv/backupeverything/source"
 mkdir -p "$restore_dir/file" "$restore_dir/tree"
 sudo cp --preserve=timestamps -- "$mirror/hello.txt" "$restore_dir/file/"
 sudo rsync -a --numeric-ids -- "$mirror/" "$restore_dir/tree/"
@@ -490,7 +510,7 @@ List available archives and choose an exact file. For remote copies, run the fol
 
 ```bash
 docker compose run --rm backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes \
-  backup@backup-server 'find /srv/docker-backup/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
+  backup@backup-server 'find /srv/backupeverything/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
 read -r -p 'Remote archive path: ' remote_archive
 remote_restore=$(mktemp -d)
 docker compose run --rm -T -v "$remote_restore:/restore" backup \
@@ -586,7 +606,7 @@ Start with `docker compose ps`, `docker compose logs --tail=100 backup`, and `do
 Install Bash 5+, GNU coreutils, GNU findutils, GNU tar/gzip, util-linux, procps, rsync, OpenSSH client, jq, tzdata, Mike Farah yq v4, and Supercronic. Add mosquitto-clients when using MQTT or Docker CLI when a hook needs it. See the [Dockerfile](Dockerfile) for pinned yq and Supercronic releases and their SHA-256 digests. Native runs use the effective operator's privileges and filesystem paths.
 
 ```bash
-state_root="${XDG_STATE_HOME:-$HOME/.local/state}/docker-backup"
+state_root="${XDG_STATE_HOME:-$HOME/.local/state}/backupeverything"
 export HOST_ROOT=''
 export BACKUP_CONFIG="$PWD/config.yaml"
 export BACKUP_STATE_DIR="$state_root/state"
@@ -609,6 +629,16 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-The test image contains Bats, ShellCheck, and loopback MQTT and SSH services. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run. CI checks the YAML, ShellCheck, unit and integration suites, and local builds. The release workflow is separate and builds amd64 and arm64 images for GHCR when a maintainer pushes a version tag.
+Both test images contain Bats and loopback MQTT and SSH services. The modern test image also contains ShellCheck. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run. CI tests both builds on a current Docker host. The release workflow builds the default image for amd64 and arm64 on version tags.
+
+Run the same tests on the Docker Engine 19.03 host to verify its kernel, seccomp profile, Compose version, and Docker API negotiation with the socket hook. These tests use isolated fixtures.
+
+```bash
+export BACKUP_BASE_IMAGE=rockylinux/rockylinux:8 DOCKER_BUILDKIT=0
+docker build --target runtime --build-arg BACKUP_BASE_IMAGE -t backupeverything:legacy .
+docker build --target test --build-arg BACKUP_BASE_IMAGE -t backupeverything:legacy-test .
+docker run --rm backupeverything:legacy-test
+BACKUP_TEST_IMAGE=backupeverything:legacy bats --print-output-on-failure tests/docker
+```
 
 The implementation uses Bash to orchestrate tools, yq to parse YAML, jq to validate and produce JSON, and a private state volume with atomically replaced JSON files. See [DESIGN.md](DESIGN.md) for safety decisions and [CHANGELOG.md](CHANGELOG.md) for release history.

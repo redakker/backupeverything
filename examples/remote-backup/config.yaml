@@ -1,19 +1,19 @@
 logging:
-  directory: /srv/docker-backup-demo/remote-backup/logs
+  directory: /srv/backupeverything/remote-backup/logs
 jobs:
   - name: documents
     schedule: "0 3 * * *"
-    sources: [/srv/docker-backup-demo/remote-backup/source]
-    destination: /srv/docker-backup-demo/remote-backup/backups/documents
+    sources: [/srv/backupeverything/remote-backup/source]
+    destination: /srv/backupeverything/remote-backup/backups/documents
     force: true
     archive:
       enabled: true
-      directory: /srv/docker-backup-demo/remote-backup/archives/documents
+      directory: /srv/backupeverything/remote-backup/archives/documents
       force: true
       retention_count: 5
     copies:
       - name: offsite
-        destination: backup@backup-server:/srv/docker-backup/remote
+        destination: backup@backup-server:/srv/backupeverything/remote
         connect_timeout_seconds: 10
         transfer_timeout_seconds: 3600
         retention_count: 14

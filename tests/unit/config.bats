@@ -78,6 +78,19 @@ teardown() { teardown_fixture; }
     [[ $output == *'expected exactly one YAML document'* ]]
 }
 
+@test "hook commands accept newlines and reject embedded NUL" {
+    cp "$BACKUP_CONFIG" "$TEST_ROOT/original"
+    printf '    pre_commands:\n      - "%s"\n' 'printf ok\nprintf done' >> "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 0 ]
+
+    cp "$TEST_ROOT/original" "$BACKUP_CONFIG"
+    printf '    pre_commands:\n      - "%s"\n' 'printf ok\0printf done' >> "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *'expected nonempty shell text without NUL'* ]]
+}
+
 @test "duplicate names, unsafe paths and unsupported options are rejected" {
     cp "$BACKUP_CONFIG" "$TEST_ROOT/original"
     yq -i '.jobs += [.jobs[0]]' "$BACKUP_CONFIG"

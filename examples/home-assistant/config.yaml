@@ -1,6 +1,6 @@
 name: home-assistant
 logging:
-  directory: /srv/docker-backup-demo/home-assistant/logs
+  directory: /srv/backupeverything/home-assistant/logs
 mqtt:
   enabled: true
   host: mqtt.example.net
@@ -11,6 +11,6 @@ mqtt:
 jobs:
   - name: documents
     schedule: "0 3 * * *"
-    sources: [/srv/docker-backup-demo/home-assistant/source]
-    destination: /srv/docker-backup-demo/home-assistant/backups/documents
+    sources: [/srv/backupeverything/home-assistant/source]
+    destination: /srv/backupeverything/home-assistant/backups/documents
     force: true

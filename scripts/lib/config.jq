@@ -54,7 +54,7 @@ def source($f):
 def hook($f):
   if type == "string" then {command: .} else . end
   | object($f; ["command","timeout_seconds","continue_on_error"])
-  | .command |= check($f + ".command"; type == "string" and length > 0 and (contains("\u0000") | not);
+  | .command |= check($f + ".command"; type == "string" and length > 0 and (explode | all(. != 0));
       "expected nonempty shell text without NUL")
   | field($f; "timeout_seconds"; integer($f + ".timeout_seconds"; 1; 86400))
   | field($f; "continue_on_error"; boolean($f + ".continue_on_error"))
