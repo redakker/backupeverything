@@ -40,6 +40,7 @@ jobs:
       - name: Validate Compose files
         run: |
           docker compose config --quiet
+          docker compose -f docker-compose.image.example.yaml config --quiet
           for compose in examples/*/docker-compose.yaml; do
             directory="$(dirname "$compose")"
             cp "$directory/.env.example" "$directory/.env"

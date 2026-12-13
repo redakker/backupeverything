@@ -6,6 +6,7 @@ A backupeverything Linuxon fut, és rsync-kel tükrözi a fájlokat és könyvt�
 
 ## Tartalom
 
+- [Telepítés kész image-ből](#telepítés-kész-image-ből)
 - [Gyorsindítás](#gyorsindítás)
 - [Így működik a mentés](#így-működik-a-mentés)
 - [A host fájlrendszere és a mountok](#a-host-fájlrendszere-és-a-mountok)
@@ -23,6 +24,28 @@ A backupeverything Linuxon fut, és rsync-kel tükrözi a fájlokat és könyvt�
 - [Biztonság és korlátok](#biztonság-és-korlátok)
 - [Futtatás közvetlenül Linuxon](#futtatás-közvetlenül-linuxon)
 - [Fejlesztés és tesztelés](#fejlesztés-és-tesztelés)
+
+## Telepítés kész image-ből
+
+Az éles szerveren tedd ezt a három fájlt ugyanabba a könyvtárba.
+
+| Fájl | Mit használj? |
+| --- | --- |
+| `docker-compose.yaml` | Mentsd el ezen a néven a [docker-compose.image.example.yaml](docker-compose.image.example.yaml) fájlt. |
+| `config.yaml` | Használd a meglévő mentési konfigurációdat, vagy indulj ki a [minimális példából](examples/minimal/config.yaml). Ellenőrizd, hogy megvannak-e a források és a beállítások szerint szükséges cél- és logkönyvtárak. |
+| `.env` | Indulj ki az [.env.example](.env.example) fájlból. Ha a host fájlrendszerének csak egy részét szeretnéd átadni, állítsd a `BACKUP_HOST_ROOT`-ot egy már létező könyvtárra. |
+
+A Compose-példa alapból a `ghcr.io/redakker/backupeverything:latest-legacy` image-et tölti le az amd64-es Docker Engine 19.03-as hosthoz. Újabb amd64-es vagy arm64-es hoston állítsd be a `.env`-ben a `BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest` értéket. Egy adott kiadáshoz verziótaget adj meg, például a régi környezethez `1.2.3-legacy`, az újabbhoz `1.2.3` értéket.
+
+Ha feltöltesz egy verziótaget, például a `v1.2.3`-at, a [release workflow](.github/workflows/docker.yaml) mindkét image-et közzéteszi a GitHub Container Registryben. A stabil kiadások frissítik a `latest` és a `latest-legacy` taget. Ha egy ágon kézzel indítod a workflow-t, a `sha-<teljes-commit-SHA>` és a `sha-<teljes-commit-SHA>-legacy` tag készül el. Privát csomaghoz jelentkezz be a szerveren a `docker login ghcr.io` paranccsal. Olyan klasszikus GitHub personal access tokent használj, amelynek van `read:packages` jogosultsága és hozzáférése a csomaghoz. [Hitelesítés a GitHub Container Registryben](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+
+Az első telepítéshez és az image frissítéséhez ugyanazt a parancsot futtasd.
+
+```bash
+docker compose pull backup && docker compose up -d --no-build
+```
+
+Ha helyben épített image-ről váltasz, tartsd meg a Compose-projekt nevét, hogy a szolgáltatás továbbra is a meglévő `state` volume-ot használja.
 
 ## Gyorsindítás
 
@@ -391,6 +414,7 @@ A helyi adatútvonalak a mountolt könyvtárfán belül abszolútak. Szóköz le
 | --- | --- | --- |
 | `HOST_ROOT` | `/host` | Linuxon közvetlen futtatáshoz add meg a `HOST_ROOT=''` értéket. Ezzel a YAML-beli `/srv/photos` a hoston is `/srv/photos`. Alapbeállításnál a program ugyanezt az útvonalat a `/host` alatt keresi. |
 | `BACKUP_HOST_ROOT` | `/` | Ha csak a `/mnt` alatt lévő könyvtárakra van szükség, a Compose `.env` fájljában add meg a `BACKUP_HOST_ROOT=/mnt` értéket. A könyvtárnak már léteznie kell. A YAML-beli `/srv/photos` ilyenkor a hoston a `/mnt/srv/photos`. Kihagyva a Compose a host teljes `/` könyvtárát átadja a konténernek. |
+| `BACKUP_IMAGE` | `ghcr.io/redakker/backupeverything:latest-legacy` | A kész image-et használó Compose-fájlhoz a `.env`-ben add meg, ha egy másik közzétett taget vagy digestet szeretnél használni. |
 | `BACKUP_CONFIG` | `/app/config.yaml` | Ha közvetlenül Linuxon futtatsz, és a konfiguráció a repository gyökérkönyvtárában van, használd a `BACKUP_CONFIG="$PWD/config.yaml"` értéket. Az alapérték a konténerben használt útvonal. A parancssori `--config` minden esetben felülírja. |
 | `BACKUP_STATE_DIR` | `/app/state` | Közvetlen Linux-futtatásnál a `BACKUP_STATE_DIR="$HOME/.local/state/backupeverything/state"` a mentést futtató felhasználó saját könyvtárába teszi a lockfájlokat, a jelentéseket és alapbeállításnál a logokat. A könyvtár tulajdonosa a mentést futtató felhasználó legyen. A Compose az alapértelmezett útvonalra mountolja az állapotot tároló named volume-ot. |
 | `BACKUP_RUN_DIR` | `/app/run` | Közvetlen Linux-futtatásnál megadhatod a `BACKUP_RUN_DIR="$HOME/.local/state/backupeverything/run"` értéket. Ebben a privát, írható könyvtárban tartja az ütemező a konfiguráció snapshotját, a crontabot, a PID-et és a saját lockját. A `BACKUP_STATE_DIR`-től eltérő könyvtárat adj meg. A szolgáltatás alapból az `/app/run` útvonalon tartja ezeket. |
@@ -435,7 +459,7 @@ A dry-run ellenőrzi az útvonalakat, és megmutatja a ténylegesen érvényes k
 
 Dry-runban kimaradnak az elő- és utóparancsok, az MQTT-küldés, a rendes futási log és az állapotfrissítés. Ha hiányzik a cél szülőkönyvtára, vagy a forrást egy kihagyott előparancs hozná létre, a becslés hiányos lehet. A távoli ellenőrzést és takarítást a program a tényleges futásra hagyja. A dry-run végrehajtási lock nélkül fut, így közben egy valódi mentés módosíthatja a vizsgált tükröt.
 
-Új telepítésnél és a repository frissítése utáni újraépítésnél futtasd a `docker compose up -d --build` parancsot. A szolgáltatás induláskor ellenőrzi a konfigurációt. A futás eredményét és a hibákat a fenti kézi parancsokkal nézheted meg.
+Ha a repositoryból építed az image-et, a forrás frissítése után futtasd a `docker compose up -d --build` parancsot. Ha kész image-et használsz, kövesd a [frissítési lépéseket](#telepítés-kész-image-ből). A szolgáltatás induláskor ellenőrzi a konfigurációt. A futás eredményét és a hibákat a fenti kézi parancsokkal nézheted meg.
 
 A konténer újralétrehozásakor tartsd meg a Compose-projektet, az állapotot tároló named volume-ot és a host bind mountjait. A `docker compose down` megtartja a volume-ot. A `-v` kapcsolóval a volume és vele a futási előzmények is törlődnek. A hostról mountolt könyvtárakban tárolt mentések és logok a konténer eltávolítása vagy újralétrehozása után is megmaradnak.
 
@@ -684,7 +708,7 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-Mindkét tesztimage-ben van Bats, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A ShellCheck a modern tesztimage része. A Docker-teszteket Linux hoston futtasd, ahol Bats, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is. A CI mindkét buildet egy aktuális Docker-verzión teszteli. Verziótag esetén a külön release workflow az alapértelmezett image-et építi meg amd64-re és arm64-re.
+Mindkét tesztimage-ben van Bats, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A ShellCheck a modern tesztimage része. A Docker-teszteket Linux hoston futtasd, ahol Bats, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is. A CI mindkét buildet egy aktuális Docker-verzión teszteli. A release workflow a modern image-et amd64-re és arm64-re, a régi Dockerhez készült image-et amd64-re teszi közzé.
 
 Futtasd le ugyanezeket a teszteket a Docker Engine 19.03-as hoston is. Így a tényleges kernellel, seccomp profillal és Compose-verzióval ellenőrizheted a működést, a Docker socketet használó hook pedig az API-verzió egyeztetését is próbára teszi. A tesztek elkülönített mintaadatokkal dolgoznak.
 

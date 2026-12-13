@@ -1,0 +1,31 @@
+services:
+  backup:
+    image: "${BACKUP_IMAGE:-ghcr.io/redakker/backupeverything:latest-legacy}"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 2m
+    environment:
+      HOST_ROOT: /host
+    volumes:
+      - type: bind
+        source: "${BACKUP_HOST_ROOT:-/}"
+        target: /host
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./config.yaml
+        target: /app/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: state
+        target: /app/state
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  state:

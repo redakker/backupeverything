@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Publish modern and legacy runtime images to GitHub Container Registry and add a Compose example for deploying the published image.
 - Add a Rocky Linux 8 build for Docker Engine 19.03 while keeping the Debian Trixie build as the default.
 - Use `/srv/backupeverything` for the supplied example paths.
 - Use `config.yaml` for backup settings. The default Compose mount starts at the host root and can be narrowed with `BACKUP_HOST_ROOT` in `.env`.

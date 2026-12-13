@@ -6,6 +6,7 @@ backupeverything mirrors Linux files and directories with rsync. Configure sourc
 
 ## Contents
 
+- [Deploy from a published image](#deploy-from-a-published-image)
 - [Quick start](#quick-start)
 - [How backups work](#how-backups-work)
 - [Host filesystem and mounts](#host-filesystem-and-mounts)
@@ -23,6 +24,28 @@ backupeverything mirrors Linux files and directories with rsync. Configure sourc
 - [Security and limitations](#security-and-limitations)
 - [Running directly on Linux](#running-directly-on-linux)
 - [Development and testing](#development-and-testing)
+
+## Deploy from a published image
+
+Put these three files in one directory on the production server.
+
+| File | What to use |
+| --- | --- |
+| `docker-compose.yaml` | Save [docker-compose.image.example.yaml](docker-compose.image.example.yaml) under this name. |
+| `config.yaml` | Use your existing backup configuration or adapt the [minimal example](examples/minimal/config.yaml). Make sure the sources and any required destination and log directories exist. |
+| `.env` | Start from [.env.example](.env.example). Set `BACKUP_HOST_ROOT` if you want to expose a smaller existing host tree. |
+
+The image example defaults to `ghcr.io/redakker/backupeverything:latest-legacy` for the amd64 Docker Engine 19.03 host. For a modern amd64 or arm64 host, set `BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest` in `.env`. To select a specific release, use its version tag, such as `1.2.3-legacy` for the legacy build or `1.2.3` for the modern build.
+
+The [release workflow](.github/workflows/docker.yaml) publishes both images to GitHub Container Registry when you push a version tag such as `v1.2.3`. Stable releases update `latest` and `latest-legacy`. A manual run on a branch publishes `sha-<full-commit-sha>` and `sha-<full-commit-sha>-legacy`. For a private package, sign in on the server with `docker login ghcr.io` using a classic GitHub personal access token with `read:packages` and access to the package. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+
+Run the same command for the initial deployment and for image updates.
+
+```bash
+docker compose pull backup && docker compose up -d --no-build
+```
+
+When replacing a local-build deployment, keep the same Compose project name so the service continues to use its existing `state` volume.
 
 ## Quick start
 
@@ -365,6 +388,7 @@ Local data paths are absolute within the mounted tree, reject dot segments, and 
 | --- | --- | --- |
 | `HOST_ROOT` | `/host` | Set `HOST_ROOT=''` for a direct Linux run so `/srv/photos` points to the host's `/srv/photos`. By default the process resolves that YAML path under `/host`. |
 | `BACKUP_HOST_ROOT` | `/` | Set `BACKUP_HOST_ROOT=/mnt` in Compose's `.env` to expose only that existing host tree. Then `/srv/photos` in YAML resolves to `/mnt/srv/photos` on the host. If omitted, the default Compose file exposes the host's `/`. |
+| `BACKUP_IMAGE` | `ghcr.io/redakker/backupeverything:latest-legacy` | Set in `.env` for the image-based Compose file to select a published tag or digest. |
 | `BACKUP_CONFIG` | `/app/config.yaml` | Set `BACKUP_CONFIG="$PWD/config.yaml"` when running directly on Linux with the config in your checkout. The default is the container's config path. CLI `--config` overrides it. |
 | `BACKUP_STATE_DIR` | `/app/state` | Set `BACKUP_STATE_DIR="$HOME/.local/state/backupeverything/state"` for a native run to keep locks, reports, and default run logs under the backup user's home directory. The backup user must own this path. Compose mounts the named state volume at the default path. |
 | `BACKUP_RUN_DIR` | `/app/run` | Set `BACKUP_RUN_DIR="$HOME/.local/state/backupeverything/run"` for a native scheduler that needs a private writable location for its snapshot, crontab, PID, and scheduler lock. Keep it separate from `BACKUP_STATE_DIR`. The service normally uses `/app/run`. |
@@ -403,7 +427,7 @@ Use `backup --help` and `backup --version` for CLI details. `--validate` checks 
 
 `--all` prioritizes 1, then 2, then 3, then 4. Scheduled duplicates are logged and exit zero to avoid a scheduler error for an intentional skip. Dry runs use rsync's native dry run when the destination parent exists. They show validated paths and redacted effective config, itemized changes, planned archives, copy destinations, and local retention candidates. Hooks, MQTT, and normal run logs and state updates are bypassed. If a parent is absent or a skipped pre-command normally generates the source, estimates can be incomplete. Remote checks and retention are deferred. Dry runs use no execution lock and may observe a mirror while a real run changes it.
 
-For a fresh deployment or a rebuild after updating the checkout, run `docker compose up -d --build`. Startup validates the configuration. Use the manual commands above to inspect a run or diagnose a problem. Keep the same Compose project, named state volume, and host binds when recreating the container. `docker compose down` keeps the named state volume. Adding `-v` removes it and its job history. Backups and logs in host binds survive container removal and recreation.
+For a deployment built from a checkout, run `docker compose up -d --build` after updating the source. For a deployment using a published image, follow the [image update steps](#deploy-from-a-published-image). Startup validates the configuration. Use the manual commands above to inspect a run or diagnose a problem. Keep the same Compose project, named state volume, and host binds when recreating the container. `docker compose down` keeps the named state volume. Adding `-v` removes it and its job history. Backups and logs in host binds survive container removal and recreation.
 
 ## Logs and container health
 
@@ -629,7 +653,7 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-Both test images contain Bats and loopback MQTT and SSH services. The modern test image also contains ShellCheck. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run. CI tests both builds on a current Docker host. The release workflow builds the default image for amd64 and arm64 on version tags.
+Both test images contain Bats and loopback MQTT and SSH services. The modern test image also contains ShellCheck. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run. CI tests both builds on a current Docker host. The release workflow publishes the modern image for amd64 and arm64 and the legacy image for amd64.
 
 Run the same tests on the Docker Engine 19.03 host to verify its kernel, seccomp profile, Compose version, and Docker API negotiation with the socket hook. These tests use isolated fixtures.
 

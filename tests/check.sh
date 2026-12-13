@@ -23,6 +23,13 @@ for compose in docker-compose.yaml examples/*/docker-compose.yaml; do
         (.services.backup.build.args.BACKUP_BASE_IMAGE == "${BACKUP_BASE_IMAGE:-debian:trixie-slim}")' \
         -- "$compose" >/dev/null
 done
+# The pull-based deployment uses the same mounts, state, and runtime settings as the local build.
+# shellcheck disable=SC2016
+yq -e '.services.backup.image == "${BACKUP_IMAGE:-ghcr.io/redakker/backupeverything:latest-legacy}"' \
+    docker-compose.image.example.yaml >/dev/null
+cmp <(yq -o=json 'del(.services.backup.build)' docker-compose.yaml) \
+    <(yq -o=json 'del(.services.backup.image)' docker-compose.image.example.yaml)
+
 for config in config.example.yaml examples/*/config.yaml; do
     HOST_ROOT='' bash scripts/backup.sh --config "$config" --validate
 done
