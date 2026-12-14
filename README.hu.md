@@ -35,17 +35,54 @@ Az éles szerveren tedd ezt a három fájlt ugyanabba a könyvtárba.
 | `config.yaml` | Használd a meglévő mentési konfigurációdat, vagy indulj ki a [minimális példából](examples/minimal/config.yaml). Ellenőrizd, hogy megvannak-e a források és a beállítások szerint szükséges cél- és logkönyvtárak. |
 | `.env` | Indulj ki az [.env.example](.env.example) fájlból. Ha a host fájlrendszerének csak egy részét szeretnéd átadni, állítsd a `BACKUP_HOST_ROOT`-ot egy már létező könyvtárra. |
 
-A Compose-példa alapból a `ghcr.io/redakker/backupeverything:latest-legacy` image-et tölti le az amd64-es Docker Engine 19.03-as hosthoz. Újabb amd64-es vagy arm64-es hoston állítsd be a `.env`-ben a `BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest` értéket. Egy adott kiadáshoz verziótaget adj meg, például a régi környezethez `1.2.3-legacy`, az újabbhoz `1.2.3` értéket.
+### Melyik image-et válaszd?
 
-Ha feltöltesz egy verziótaget, például a `v1.2.3`-at, a [release workflow](.github/workflows/docker.yaml) mindkét image-et közzéteszi a GitHub Container Registryben. A stabil kiadások frissítik a `latest` és a `latest-legacy` taget. Ha egy ágon kézzel indítod a workflow-t, a `sha-<teljes-commit-SHA>` és a `sha-<teljes-commit-SHA>-legacy` tag készül el. Privát csomaghoz jelentkezz be a szerveren a `docker login ghcr.io` paranccsal. Olyan klasszikus GitHub personal access tokent használj, amelynek van `read:packages` jogosultsága és hozzáférése a csomaghoz. [Hitelesítés a GitHub Container Registryben](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+A `.env` fájlban egyetlen `BACKUP_IMAGE` sort adj meg. A kész image-et használó Compose-példa alapértelmezés szerint a `latest-legacy` taggel jelölt image-et tölti le. A repository gyökerében lévő `docker-compose.yaml` és a külön mountokat használó példák helyben építik az image-et. Ezeknél a `BACKUP_BASE_IMAGE` beállítással választhatod ki, melyik disztribúcióra épüljön az image.
 
-Az első telepítéshez és az image frissítéséhez ugyanazt a parancsot futtasd.
+| Környezet | Aktuális image | Előző image |
+| --- | --- | --- |
+| Debian Trixie slim, Linux amd64 és arm64 | `ghcr.io/redakker/backupeverything:latest` | `ghcr.io/redakker/backupeverything:previous` |
+| Rocky Linux 8, csak Linux amd64 | `ghcr.io/redakker/backupeverything:latest-legacy` | `ghcr.io/redakker/backupeverything:previous-legacy` |
 
-```bash
-docker compose pull backup && docker compose up -d --no-build
+Ha például újabb Dockert használsz, és a hoston az összes szükséges könyvtár a `/mnt` alatt van, így nézhet ki a `.env` fájlod.
+
+```dotenv
+BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest
+BACKUP_HOST_ROOT=/mnt
 ```
 
-Ha helyben épített image-ről váltasz, tartsd meg a Compose-projekt nevét, hogy a szolgáltatás továbbra is a meglévő `state` volume-ot használja.
+A `4.9.0-11-amd64` kernelt és Docker Engine 19.03.15-öt (API 1.40) futtató Debian 9-es gépen a `BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest-legacy` sort használd. Ehhez az image-hez egyetlen Docker Schema 2 manifest tartozik, a rétegeket gzip tömöríti. A CI újabb kernelen és Docker-verzión fut, ezért az éles gépen is próbáld ki az image letöltését, az ütemezést és a Docker socketet használó hookokat.
+
+### Telepítés, frissítés és visszaállás
+
+Az első telepítéskor és minden frissítéskor a telepítési könyvtárból futtasd az alábbi parancsokat. Ha helyben épített image-ről váltasz, tartsd meg a Compose-projekt nevét, hogy a szolgáltatás továbbra is a meglévő `state` volume-ot használja.
+
+```bash
+docker compose pull backup && docker compose up -d --no-build backup
+docker compose ps backup
+docker compose logs --tail=80 backup
+```
+
+Az előző image-hez a `.env` fájlban írd át a `latest-legacy` taget `previous-legacy`-ra, illetve a `latest` taget `previous`-ra, majd futtasd újra a fenti parancsokat. Ha ismét a legfrissebb image-et szeretnéd használni, állítsd vissza az eredeti taget, és ismételd meg a frissítést. A shellben exportált `BACKUP_IMAGE` felülírja a `.env` beállítását. Az image cseréjekor a konfiguráció, a mentések és az állapotadatok megmaradnak. A következő közzétételkor már másik image-re mutathat az előzőként megjelölt tag.
+
+### Hogyan kerülnek fel az image-ek a GHCR-be?
+
+A [CI](.github/workflows/ci.yaml) minden push után elindul a `main` ágon. A közzétételhez mindkét buildnek át kell mennie a Compose-ellenőrzéseken, a unit teszteken, valamint a szolgáltatásokat és a Dockert érintő integrációs teszteken. A modern buildnél a CI a ShellChecket is futtatja, és ellenőrzi a konfigurációt. Pull requestnél csak a build és az ellenőrzések futnak le.
+
+Kézi indításhoz az **Actions → CI → Run workflow** menüben válassz ágat. A workflow csak a `main` ág legfrissebb commitjából készült image-eket teszi közzé. Ha bejelölöd a `cleanup_dry_run` opciót, a közzététel ugyanúgy megtörténik, de a workflow csak kilistázza a törölhető verziókat.
+
+A Buildx először mindkét image-et tag nélkül tölti fel. A CI a digest alapján ellenőrzi őket. Ha például új a modern image, a `previous` tag először megkapja a `latest` eddigi manifestjét, és csak ezután frissül a `latest`. A két legacy tag ugyanígy, a modern image-től függetlenül frissül. Az első közzétételkor még nincs mire visszaállni. A `previous` és a `previous-legacy` csak akkor jön létre, amikor először változik az adott image digestje. Ha a digest változatlan, a korábbi image is megmarad.
+
+A tagek külön lépésekben frissülnek. Ha a folyamat félbeszakad, ellenőrizd a logban a digesteket, majd a hiba javítása után indítsd újra a CI-t a `main` ágon.
+
+Az image-ek ellenőrzése után a [ghcr-cleanup-action](https://github.com/dataaxiom/ghcr-cleanup-action/tree/ac45a8c04b1eb4b27974ca79a0a74f344c93664b) először csak listázza, melyik tag nélküli verziókat törölné a GHCR-ből. A CI minden taghez összegyűjti a hozzá tartozó manifestek digestjét. A kézzel felvett tageket, az egyes architektúrákhoz tartozó manifesteket és a build eredetét igazoló adatokat is figyelembe veszi. Ha a listán védett digest szerepel, a törlés elmarad. Egyébként az action törli a felesleges verziókat, majd a CI újra ellenőrzi az image-eket. A workflow futása közben ne módosítsd kézzel a tageket.
+
+### A GHCR beállítása és hibaelhárítás
+
+- **Első közzététel.** Nyilvános repositoryhoz is tartozhat privát csomag. Az első sikeres feltöltés után a **Packages → backupeverything → Package settings → Danger Zone → Change visibility** menüben válaszd a **Public** lehetőséget. Így bejelentkezés nélkül is letöltheted az image-eket. [A GitHubon ezt a módosítást nem lehet visszavonni.](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account)
+- **`manifest unknown`.** Vesd össze a `docker compose config --images` kimenetét a csomag tagjeivel. Nézd meg, hogy a CI már közzétette-e a választott image-et. Első telepítéskor az aktuális taget használd. Helyi build vagy sikeres pull request után még nem kerül új tag a GHCR-be.
+- **`unauthorized` vagy `denied` letöltéskor.** Ellenőrizd a csomag láthatóságát. Nyilvános csomagnál a `docker --config "$(mktemp -d)" pull ghcr.io/redakker/backupeverything:latest-legacy` paranccsal a mentett bejelentkezési adatok nélkül próbálhatod ki a letöltést. A parancs végén a saját környezetedhez tartozó taget add meg.
+- **A CI nem tud feltölteni vagy törölni.** Ellenőrizd, hogy a csomag össze van-e kapcsolva a `redakker/backupeverything` repositoryval, majd nézd meg a **Package settings → Manage Actions access** beállításait. A feltöltéshez és a törléshez a workflow a beépített `GITHUB_TOKEN`-t használja `packages: write` jogosultsággal. [A verziók törléséhez a repositorynak adminjog kell a csomaghoz.](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-in-a-github-actions-workflow) Ha csak a törlés hibázott, az új image-ek már elérhetők lehetnek.
 
 ## Gyorsindítás
 
@@ -708,7 +745,7 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-Mindkét tesztimage-ben van Bats, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A ShellCheck a modern tesztimage része. A Docker-teszteket Linux hoston futtasd, ahol Bats, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is. A CI mindkét buildet egy aktuális Docker-verzión teszteli. A release workflow a modern image-et amd64-re és arm64-re, a régi Dockerhez készült image-et amd64-re teszi közzé.
+Mindkét tesztimage-ben van Bats, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A ShellCheck a modern tesztimage része. A Docker-teszteket Linux hoston futtasd, ahol Bats, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is.
 
 Futtasd le ugyanezeket a teszteket a Docker Engine 19.03-as hoston is. Így a tényleges kernellel, seccomp profillal és Compose-verzióval ellenőrizheted a működést, a Docker socketet használó hook pedig az API-verzió egyeztetését is próbára teszi. A tesztek elkülönített mintaadatokkal dolgoznak.
 

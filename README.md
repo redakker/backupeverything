@@ -35,17 +35,50 @@ Put these three files in one directory on the production server.
 | `config.yaml` | Use your existing backup configuration or adapt the [minimal example](examples/minimal/config.yaml). Make sure the sources and any required destination and log directories exist. |
 | `.env` | Start from [.env.example](.env.example). Set `BACKUP_HOST_ROOT` if you want to expose a smaller existing host tree. |
 
-The image example defaults to `ghcr.io/redakker/backupeverything:latest-legacy` for the amd64 Docker Engine 19.03 host. For a modern amd64 or arm64 host, set `BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest` in `.env`. To select a specific release, use its version tag, such as `1.2.3-legacy` for the legacy build or `1.2.3` for the modern build.
+### Choose an image
 
-The [release workflow](.github/workflows/docker.yaml) publishes both images to GitHub Container Registry when you push a version tag such as `v1.2.3`. Stable releases update `latest` and `latest-legacy`. A manual run on a branch publishes `sha-<full-commit-sha>` and `sha-<full-commit-sha>-legacy`. For a private package, sign in on the server with `docker login ghcr.io` using a classic GitHub personal access token with `read:packages` and access to the package. [GitHub Container Registry authentication](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-to-the-container-registry)
+Set one `BACKUP_IMAGE` line in `.env`. The pull-based Compose file defaults to `latest-legacy`. The repository's own `docker-compose.yaml` and the selective examples build locally and use `BACKUP_BASE_IMAGE` instead.
 
-Run the same command for the initial deployment and for image updates.
+| Profile | Current image | Rollback image |
+| --- | --- | --- |
+| Debian Trixie slim, Linux amd64 and arm64 | `ghcr.io/redakker/backupeverything:latest` | `ghcr.io/redakker/backupeverything:previous` |
+| Rocky Linux 8, Linux amd64 only | `ghcr.io/redakker/backupeverything:latest-legacy` | `ghcr.io/redakker/backupeverything:previous-legacy` |
 
-```bash
-docker compose pull backup && docker compose up -d --no-build
+This example uses the modern image and limits the host tree to `/mnt`.
+
+```dotenv
+BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest
+BACKUP_HOST_ROOT=/mnt
 ```
 
-When replacing a local-build deployment, keep the same Compose project name so the service continues to use its existing `state` volume.
+For the Debian 9 host with kernel `4.9.0-11-amd64` and Docker Engine 19.03.15 (API 1.40), use `BACKUP_IMAGE=ghcr.io/redakker/backupeverything:latest-legacy`. The legacy image uses a single Docker Schema 2 manifest with gzip layers. Verify the pull, scheduler and any Docker socket hooks on the actual host. CI uses a newer kernel and Docker daemon.
+
+### Install, update or roll back
+
+From the deployment directory, run these commands for the first installation and each update. Keep the same Compose project name when switching from a local build so you keep the existing `state` volume.
+
+```bash
+docker compose pull backup && docker compose up -d --no-build backup
+docker compose ps backup
+docker compose logs --tail=80 backup
+```
+
+To roll back, change the tag in `.env` from `latest-legacy` to `previous-legacy` or from `latest` to `previous`. Repeat the commands above. To return to the current image, restore the original tag and repeat the commands. A shell variable named `BACKUP_IMAGE` overrides `.env`. Rolling back the image leaves your configuration, state and backups in place. The rollback tags move with subsequent publications.
+
+### How publication works
+
+Each push to `main` starts [CI](.github/workflows/ci.yaml). The modern and legacy builds must both pass their checks, including Compose, unit, service and Docker integration tests. The modern job also runs ShellCheck and configuration checks. Pull requests only build and test. To run manually, select **Actions → CI → Run workflow** and choose a branch. Only the current commit on `main` can publish. Selecting `cleanup_dry_run` still publishes images but lists obsolete versions without deleting them.
+
+Buildx stages both images by digest. Before replacing a changed image, CI copies its exact manifest to the matching rollback tag. Each profile gets a rollback tag on its first change after initial publication. An unchanged digest leaves that tag alone. Tag updates are independent. If a run fails partway through, check the logged digests and rerun CI on `main` after fixing the error.
+
+After verifying both profiles, CI previews untagged versions with [ghcr-cleanup-action](https://github.com/dataaxiom/ghcr-cleanup-action/tree/ac45a8c04b1eb4b27974ca79a0a74f344c93664b). CI checks the preview against every tag and its dependencies, including platform manifests, attestations and manually tagged images. If the preview includes a protected digest, cleanup stops. Otherwise the action removes obsolete versions and CI checks the images again. Avoid editing tags while the workflow runs.
+
+### GHCR setup and troubleshooting
+
+- **First publication.** A public repository can have a private package. After the first push succeeds, open **Packages → backupeverything → Package settings → Danger Zone → Change visibility** and select **Public** to enable anonymous pulls. [GitHub documents this change as irreversible](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility#configuring-visibility-of-packages-for-your-personal-account).
+- **`manifest unknown`.** Check `docker compose config --images` and the package's tags. Confirm that CI published the requested profile. On a first deployment use its current tag. A local build or a successful pull request alone creates no GHCR tags.
+- **`unauthorized` or `denied` on pull.** Check package visibility. For a public package, try `docker --config "$(mktemp -d)" pull ghcr.io/redakker/backupeverything:latest-legacy` to rule out stale credentials. Substitute the intended tag.
+- **CI cannot push or delete.** Check that the package is linked to `redakker/backupeverything` and review **Package settings → Manage Actions access**. The workflow uses the built-in `GITHUB_TOKEN` with `packages: write` for publication and cleanup. [Deleting versions requires the repository to have admin access to the package](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-in-a-github-actions-workflow). A cleanup error can occur after both new images are already live.
 
 ## Quick start
 
@@ -653,7 +686,7 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-Both test images contain Bats and loopback MQTT and SSH services. The modern test image also contains ShellCheck. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run. CI tests both builds on a current Docker host. The release workflow publishes the modern image for amd64 and arm64 and the legacy image for amd64.
+Both test images contain Bats and loopback MQTT and SSH services. The modern test image also contains ShellCheck. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run.
 
 Run the same tests on the Docker Engine 19.03 host to verify its kernel, seccomp profile, Compose version, and Docker API negotiation with the socket hook. These tests use isolated fixtures.
 
