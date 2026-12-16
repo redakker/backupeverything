@@ -13,6 +13,17 @@ teardown() { teardown_fixture; }
     [[ $output == *'enabled=true'*'status=never_run'* ]]
 }
 
+@test "project branding keeps unnamed MQTT subscriptions and explicit names intact" {
+    local config
+    config=$(yq -N -o=json -I=0 '.' "$BACKUP_CONFIG")
+    jq 'del(.name)' <<< "$config" | jq -ces --arg tz '' -f "$APP/lib/config.jq" |
+        jq -e '.name=="backup-everything" and .mqtt.topic=="/backup/docker-backup"'
+    jq -ces --arg tz '' -f "$APP/lib/config.jq" <<< "$config" |
+        jq -e '.name=="fixture" and .mqtt.topic=="/backup/fixture"'
+    jq 'del(.name) | .mqtt.topic="custom/topic"' <<< "$config" | jq -ces --arg tz '' -f "$APP/lib/config.jq" |
+        jq -e '.name=="backup-everything" and .mqtt.topic=="custom/topic"'
+}
+
 @test "force requires a boolean and is unavailable for sources" {
     cp "$BACKUP_CONFIG" "$TEST_ROOT/original"
     yq -i '.jobs[0].force = "true"' "$BACKUP_CONFIG"
@@ -128,7 +139,7 @@ teardown() { teardown_fixture; }
     [[ $output == *'--dry-run'* ]]
     run "${BACKUP[@]}" --version
     [ "$status" -eq 0 ]
-    [[ $output == 'docker-backup '* ]]
+    [[ $output == 'backup-everything '* ]]
     run "${BACKUP[@]}" --validate --dry-run
     [ "$status" -eq 2 ]
     run "${BACKUP[@]}" --job

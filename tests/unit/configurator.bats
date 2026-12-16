@@ -73,6 +73,7 @@ unchanged() {
     local new_config="$TEST_ROOT/new config.yaml"
     run bash "$editor" --config "$new_config" <<< $'6\na\nfirst\n:c\n0\n0'
     [ "$status" -eq 0 ]
+    [[ $output == *'Project        backup-everything'* ]]
     [ ! -e "$new_config" ]
     run bash "$editor" --config "$new_config" <<< $'6\na\nfirst\n7\n03:05\n/src files\n\n/store\ny\n0\n9\ny\n0'
     [ "$status" -eq 0 ]

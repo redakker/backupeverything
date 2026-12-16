@@ -204,9 +204,11 @@ def validate_conflicts:
           else . end));
 
 def root_defaults:
-  ({
-    name:"docker-backup",scheduler:{parallel_jobs:false},
-    logging:{retention_days:10,level:"info"},mqtt:{},
+  # Keep unnamed installations on their existing MQTT topic when the display label changes.
+  (if has("name") then {} else {topic:"/backup/docker-backup"} end) as $mqtt
+  | ({
+    name:"backup-everything",scheduler:{parallel_jobs:false},
+    logging:{retention_days:10,level:"info"},mqtt:$mqtt,
     defaults:{enabled:true,preserve_path:true,run_on_startup:false,exclude:[],pre_commands:[],post_commands:[],copies:[],
               sync:{delete:false,min_free_space_mb:1024,hardlinks:false,acls:false,xattrs:false},
               archive:{enabled:false,format:"tar.gz",retention_count:5}}

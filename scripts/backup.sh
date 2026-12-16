@@ -113,7 +113,7 @@ main() {
     fi
     case $action in
         --help) usage; return 0 ;;
-        --version) printf 'docker-backup 0.1.0\n'; return 0 ;;
+        --version) printf 'backup-everything 0.1.0\n'; return 0 ;;
     esac
     configure_runtime || return 2
     CONFIG_INPUT=$(realpath -m -- "$file") || return 2

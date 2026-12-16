@@ -2,7 +2,7 @@
 
 ## Project map
 
-- Docker Backup is a Bash application for Linux. Keep dependencies minimal and reuse existing shell functions and CLI tools.
+- backupeverything is a Bash application for Linux. Keep dependencies minimal and reuse existing shell functions and CLI tools.
 - `scripts/backup.sh` handles manual runs and validation. `scripts/entrypoint.sh` initializes Supercronic and the validated configuration snapshot. `scripts/healthcheck.sh` checks scheduler health.
 - `scripts/lib/config.jq` defines the schema and default merging. The other libraries handle filesystem checks, job execution, transfers, reporting, and retention.
 - Read [DESIGN.md](DESIGN.md) for runtime contracts and the [English README](README.md) or [Hungarian README](README.hu.md) for operator-facing behavior. Keep examples and documentation aligned with changes.

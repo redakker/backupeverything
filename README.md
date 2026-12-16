@@ -100,7 +100,7 @@ Here is an abbreviated first session. Use your own paths within the selected hos
 ```text
  BACKUPEVERYTHING  /  Configuration Editor
  Configuration  /config/config.yaml
- Project        docker-backup
+ Project        backup-everything
  Backend        Docker / legacy
  Backup jobs    0 configured / 0 enabled
  Status         No unsaved changes
@@ -499,7 +499,7 @@ Use one YAML document. Missing required fields, unknown fields, duplicate keys, 
 
 | Field | Type and default | When to set it and what happens |
 | --- | --- | --- |
-| `name` | String, `docker-backup` | Use `name: homelab` to identify this installation in status reports and produce the default MQTT prefix `/backup/homelab`. If omitted, the label is `docker-backup` and the default prefix is `/backup/docker-backup`. |
+| `name` | String, `backup-everything` | The editor and status reports show this project name. For example, `name: homelab` sets the default MQTT prefix to `/backup/homelab`. |
 | `timezone` | String, process `TZ` or `UTC` | Use an IANA timezone such as `Europe/Budapest` to make `0 3 * * *` run at 03:00 Budapest local time. Logs and status timestamps use the same zone. If omitted, the service uses `TZ` when set and UTC otherwise. |
 | `scheduler.parallel_jobs` | Boolean, `false` | Set `true` when separately invoked jobs on independent disks can run at the same time. By default they wait for one another, which can help limit disk contention. `--all` and startup still run jobs in order. |
 | `logging.directory` | Absolute host path, unset | Use `/srv/backup-logs` if a host log collector needs direct access. The directory must already exist, be writable, and be separate from backup data. If omitted, run logs go to `BACKUP_STATE_DIR/logs`. |
@@ -567,7 +567,7 @@ Local data paths are absolute within the mounted tree, reject dot segments, and 
 | `mqtt.enabled` | Boolean, `false` | Set `true` to send backup status to a dashboard such as Home Assistant. By default, status is recorded locally and the service sends no MQTT messages. |
 | `mqtt.host` | String, required if enabled | Use `mqtt.example.net` or the broker's IP address to choose where to send reports. The field can be omitted while MQTT is disabled. |
 | `mqtt.port` | Integer 1–65535, `1883` or TLS `8883` | Set `2883` if a local broker listens on that port. If omitted, the service uses 1883 for plaintext or 8883 for TLS. Port 8883 requires `mqtt.tls.enabled: true`. |
-| `mqtt.topic` | String, `/backup/<name>` | Use `backup/homelab` to match an existing dashboard subscription. Use a nonempty prefix without MQTT wildcards or a trailing slash. If omitted, the service builds the prefix from the installation's `name`. |
+| `mqtt.topic` | String, `/backup/<name>` | Use a nonempty prefix such as `backup/homelab` without MQTT wildcards or a trailing slash. If both `name` and `mqtt.topic` are omitted, the prefix remains `/backup/docker-backup` to preserve existing subscriptions. |
 | `mqtt.retain` | Boolean, `true` | Leave this enabled so a dashboard that reconnects can immediately get the last published job and aggregate reports. Set `false` for live-only updates. This stops marking new reports as retained and leaves any previously retained messages on the broker. |
 | `mqtt.qos` | Integer 0–2, `1` | The default `1` requests at-least-once delivery for status reports, so duplicates are possible. Use `0` for a test dashboard that can tolerate missed updates, or `2` to request exactly-once MQTT delivery at this hop with more protocol exchanges. |
 | `mqtt.username_env`, `mqtt.password_env` | Environment variable names, unset | Use `BACKUP_MQTT_USERNAME` and `BACKUP_MQTT_PASSWORD` if your deployment supplies credentials through the process environment. The fields name the variables. If neither source for a credential is configured, it is omitted from the connection. A password requires a username. |

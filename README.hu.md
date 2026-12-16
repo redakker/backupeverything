@@ -106,7 +106,7 @@ Az alábbi rövidített példa az első feladat felvételét mutatja. Az útvona
 ```text
  BACKUPEVERYTHING  /  Configuration Editor
  Configuration  /config/config.yaml
- Project        docker-backup
+ Project        backup-everything
  Backend        Docker / legacy
  Backup jobs    0 configured / 0 enabled
  Status         No unsaved changes
@@ -536,7 +536,7 @@ A táblázatok a beépített alapértékeket mutatják. Ha egy feladatnál kihag
 
 | Mező | Típus és alapérték | Mikor használd? |
 | --- | --- | --- |
-| `name` | Szöveg, `docker-backup` | A `name: homelab` segít azonosítani ezt a telepítést az állapotjelentésekben. Ha külön nem állítasz be MQTT topic prefixet, ebből a névből `/backup/homelab` lesz. A mező kihagyásakor a név `docker-backup`, az alapértelmezett prefix `/backup/docker-backup`. |
+| `name` | Szöveg, `backup-everything` | Ez a projektnév jelenik meg a szerkesztőben és az állapotjelentésekben. Ha például a `name: homelab` beállítást használod, az alapértelmezett MQTT topic prefix `/backup/homelab` lesz. |
 | `timezone` | Szöveg, a folyamat `TZ` értéke, ennek hiányában `UTC` | Adj meg IANA-időzónát, például `Europe/Budapest`-et, ha azt szeretnéd, hogy a `0 3 * * *` budapesti idő szerint hajnali háromkor fusson. A logok és az állapotjelentések időbélyegei is ezt a zónát használják. Ha kihagyod, a szolgáltatás a `TZ`-t használja, ennek hiányában az UTC-t. |
 | `scheduler.parallel_jobs` | Logikai érték, `false` | Akkor állítsd `true`-ra, ha külön indítod a feladatokat, és azok például független lemezeken dolgoznak. Alapbeállításnál megvárják egymást, így kisebb lehet a lemez terhelése. A `--all` és az induláskori futtatás ettől függetlenül sorrendben halad. |
 | `logging.directory` | Abszolút útvonal a hoston, alapból nincs megadva | Használj például `/srv/backup-logs` könyvtárat, ha a hoston futó loggyűjtőnek közvetlenül el kell érnie a fájlokat. A könyvtár már létezzen, legyen írható, és különüljön el a mentési adatoktól. Ha kihagyod a mezőt, a futások logjai a `BACKUP_STATE_DIR/logs` alá kerülnek. |
@@ -604,7 +604,7 @@ A helyi adatútvonalak a mountolt könyvtárfán belül abszolútak. Szóköz le
 | `mqtt.enabled` | Logikai érték, `false` | Állítsd `true`-ra, ha az állapotot például a Home Assistantban szeretnéd látni. Alapból a program helyben rögzíti az állapotot, MQTT-üzenetet nem küld. |
 | `mqtt.host` | Szöveg, bekapcsolt MQTT-nél kötelező | Add meg a broker DNS-nevét, például `mqtt.example.net`, vagy az IP-címét. A jelentések erre a brokerre érkeznek. Kikapcsolt MQTT-nél a mezőt kihagyhatod. |
 | `mqtt.port` | Egész szám, 1–65535, alapból `1883`, TLS-nél `8883` | Ha a helyi broker más porton figyel, add meg például a `2883` értéket. Kihagyva titkosítatlan kapcsolathoz 1883-at, TLS-hez 8883-at használ a program. A 8883-as porthoz `mqtt.tls.enabled: true` szükséges. |
-| `mqtt.topic` | Szöveg, `/backup/<name>` | Adj meg például `backup/homelab` prefixet, ha a felület már erre iratkozik fel. Adj meg nem üres prefixet MQTT-helyettesítő karakterek és záró perjel nélkül. Ha kihagyod, a program a telepítés `name` mezőjéből állítja össze. |
+| `mqtt.topic` | Szöveg, `/backup/<name>` | A prefix (például `backup/homelab`) nem lehet üres, nem tartalmazhat MQTT-helyettesítő karaktereket, és nem végződhet perjellel. Ha a `name` és az `mqtt.topic` mezőt is kihagyod, a prefix továbbra is `/backup/docker-backup`, így a meglévő feliratkozásokat nem kell módosítanod. |
 | `mqtt.retain` | Logikai érték, `true` | Hagyd bekapcsolva, ha újracsatlakozáskor rögtön látni szeretnéd a feladatok és az összesítés utoljára közzétett állapotát. Ha csak az élő frissítések érdekelnek, állítsd `false`-ra. Az új üzenetek ekkor retained jelölés nélkül érkeznek. A régebbi retained üzenetek a brokernél megmaradnak. |
 | `mqtt.qos` | Egész szám, 0–2, alapból `1` | Az `1` legalább egyszeri kézbesítést kér, így egy jelentés ismétlődhet. Egy tesztfelülethez elég lehet a `0`, ha egy-egy kimaradó frissítés belefér. A `2` ezen az MQTT-kapcsolaton pontosan egyszeri kézbesítést kér, több protokollüzenet árán. |
 | `mqtt.username_env`, `mqtt.password_env` | Környezeti változók nevei, alapból nincsenek megadva | Ha a folyamat a környezetéből kapja a hitelesítő adatokat, adj meg például `BACKUP_MQTT_USERNAME` és `BACKUP_MQTT_PASSWORD` változónevet. A kliens csak azt a hitelesítő adatot küldi el, amelyhez megadtál egy változót vagy fájlt. Ha jelszót adsz meg, felhasználónév is kell. |
