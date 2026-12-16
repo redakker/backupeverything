@@ -7,6 +7,7 @@ A backupeverything Linuxon fut, és rsync-kel tükrözi a fájlokat és könyvt�
 ## Tartalom
 
 - [Telepítés kész image-ből](#telepítés-kész-image-ből)
+- [Interaktív konfigurációszerkesztő](#interaktív-konfigurációszerkesztő)
 - [Gyorsindítás](#gyorsindítás)
 - [Így működik a mentés](#így-működik-a-mentés)
 - [A host fájlrendszere és a mountok](#a-host-fájlrendszere-és-a-mountok)
@@ -27,12 +28,12 @@ A backupeverything Linuxon fut, és rsync-kel tükrözi a fájlokat és könyvt�
 
 ## Telepítés kész image-ből
 
-Az éles szerveren tedd ezt a három fájlt ugyanabba a könyvtárba.
+Készíts külön könyvtárat a telepítéshez. Miután kiválasztottad az image-et, a `docker compose run --rm configurator` paranccsal már a szolgáltatás indítása előtt létrehozhatod vagy módosíthatod a konfigurációt. A lépéseket a [szerkesztő útmutatójában](#interaktív-konfigurációszerkesztő) találod.
 
 | Fájl | Mit használj? |
 | --- | --- |
 | `docker-compose.yaml` | Mentsd el ezen a néven a [docker-compose.image.example.yaml](docker-compose.image.example.yaml) fájlt. |
-| `config.yaml` | Használd a meglévő mentési konfigurációdat, vagy indulj ki a [minimális példából](examples/minimal/config.yaml). Ellenőrizd, hogy megvannak-e a források és a beállítások szerint szükséges cél- és logkönyvtárak. |
+| `config.yaml` | Készítsd el a szerkesztővel, használd a meglévő fájlodat, vagy indulj ki a [minimális példából](examples/minimal/config.yaml). Ellenőrizd, hogy megvannak-e a források és a beállítások szerint szükséges cél- és logkönyvtárak. |
 | `.env` | Indulj ki az [.env.example](.env.example) fájlból. Ha a host fájlrendszerének csak egy részét szeretnéd átadni, állítsd a `BACKUP_HOST_ROOT`-ot egy már létező könyvtárra. |
 
 ### Melyik image-et válaszd?
@@ -65,6 +66,8 @@ docker compose logs --tail=80 backup
 
 Az előző image-hez a `.env` fájlban írd át a `latest-legacy` taget `previous-legacy`-ra, illetve a `latest` taget `previous`-ra, majd futtasd újra a fenti parancsokat. Ha ismét a legfrissebb image-et szeretnéd használni, állítsd vissza az eredeti taget, és ismételd meg a frissítést. A shellben exportált `BACKUP_IMAGE` felülírja a `.env` beállítását. Az image cseréjekor a konfiguráció, a mentések és az állapotadatok megmaradnak. A következő közzétételkor már másik image-re mutathat az előzőként megjelölt tag.
 
+A szerkesztő a mentőprogrammal együtt frissül. A következő indításnál a Compose a pull policy szerint választja ki az image-et. Ugyanaz a tag időközben már más digestre mutathat, mint amiből a futó konténer készült. Frissítés után a `docker compose up -d --force-recreate backup` paranccsal hozd létre újra a konténert, hogy a szolgáltatás is a kiválasztott verzióval fusson.
+
 ### Hogyan kerülnek fel az image-ek a GHCR-be?
 
 A [CI](.github/workflows/ci.yaml) minden push után elindul a `main` ágon. A közzétételhez mindkét buildnek át kell mennie a Compose-ellenőrzéseken, a unit teszteken, valamint a szolgáltatásokat és a Dockert érintő integrációs teszteken. A modern buildnél a CI a ShellChecket is futtatja, és ellenőrzi a konfigurációt. Pull requestnél csak a build és az ellenőrzések futnak le.
@@ -83,6 +86,145 @@ Az image-ek ellenőrzése után a [ghcr-cleanup-action](https://github.com/dataa
 - **`manifest unknown`.** Vesd össze a `docker compose config --images` kimenetét a csomag tagjeivel. Nézd meg, hogy a CI már közzétette-e a választott image-et. Első telepítéskor az aktuális taget használd. Helyi build vagy sikeres pull request után még nem kerül új tag a GHCR-be.
 - **`unauthorized` vagy `denied` letöltéskor.** Ellenőrizd a csomag láthatóságát. Nyilvános csomagnál a `docker --config "$(mktemp -d)" pull ghcr.io/redakker/backupeverything:latest-legacy` paranccsal a mentett bejelentkezési adatok nélkül próbálhatod ki a letöltést. A parancs végén a saját környezetedhez tartozó taget add meg.
 - **A CI nem tud feltölteni vagy törölni.** Ellenőrizd, hogy a csomag össze van-e kapcsolva a `redakker/backupeverything` repositoryval, majd nézd meg a **Package settings → Manage Actions access** beállításait. A feltöltéshez és a törléshez a workflow a beépített `GITHUB_TOKEN`-t használja `packages: write` jogosultsággal. [A verziók törléséhez a repositorynak adminjog kell a csomaghoz.](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-in-a-github-actions-workflow) Ha csak a törlés hibázott, az új image-ek már elérhetők lehetnek.
+
+## Interaktív konfigurációszerkesztő
+
+**Ha Dockert használsz, érdemes itt kezdened.** Mentsd a [kész image-hez tartozó Compose-fájlt](docker-compose.image.example.yaml) `docker-compose.yaml` néven a telepítési könyvtárba, és válaszd ki az image-et a `.env` fájlban a fentiek szerint. Ha van már `config.yaml` fájlod, hagyd mellette. Új telepítésnél a szerkesztővel már az első indítás előtt elkészítheted. A hoston elég a Docker és a Compose. Mindkét image tartalmazza a szerkesztőt és az ellenőrzéshez szükséges eszközöket, így a repository klónozását és a script külön letöltését is kihagyhatod.
+
+```bash
+docker compose run --rm configurator
+```
+
+A Compose a szolgáltatás nevéből tudja, hogy ehhez a futáshoz engedélyeznie kell a `tools` profilt. A sima `docker compose up -d` kihagyja a szerkesztőt. A szerkesztő hálózat nélkül fut, kilépéskor a konténere megszűnik. Akkor is használhatod, ha a `backup` áll, és akkor is, ha éppen fut.
+
+Ha régebbi Compose-fájlod van, másold át a hozzá illő példából a `configurator` szolgáltatást, és tölts le egy olyan image-et, amelyikben már benne van a szerkesztő. Ha a repositoryból dolgozol, a két szolgáltatás ugyanazokkal a beállításokkal épül. A forráskód frissítése után a `docker compose run --rm --build configurator` paranccsal építheted újra és indíthatod el a szerkesztőt.
+
+### Mentési feladatok létrehozása és módosítása
+
+Az alábbi rövidített példa az első feladat felvételét mutatja. Az útvonalakat a host kiválasztott gyökérkönyvtárán belül add meg.
+
+```text
+ BACKUPEVERYTHING  /  Configuration Editor
+ Configuration  /config/config.yaml
+ Project        docker-backup
+ Backend        Docker / legacy
+ Backup jobs    0 configured / 0 enabled
+ Status         No unsaved changes
+ Validation     New draft
+
+ MAIN MENU
+   1. General settings
+   2. Scheduler settings
+   3. Logging settings
+   4. MQTT settings
+   5. Default job settings
+   6. Manage backup jobs
+   7. Validate configuration
+   8. Preview configuration and changes
+   9. Save configuration
+   0. Exit
+Select an option > 6
+Job number or action > a
+
+ CREATE BACKUP JOB / Step 1 of 5 - Job name
+Unique job name > documents
+Schedule type > 7
+Time (HH:MM) > 03:00
+[SUCCESS] Schedule configured in draft. Daily at 03:00 (0 3 * * *)
+First source file or directory > /srv/documents
+Another source path, e to edit, Enter to finish >
+Mirror destination > /mnt/backup/documents
+Add job to draft? (y / a advanced / :b back / n cancel) > y
+[SUCCESS] Job 'documents' added to the draft.
+```
+
+- Soronként egy forrást írj be. Az utolsó után üres sorban nyomj Entert. Választhatsz percenkénti, óránkénti, napi, heti vagy havi ütemezést, megadhatod a lépésközt, és saját ötmezős cron kifejezést is írhatsz. Az óránkénti lépésközt a cron minden nap éjféltől számolja. Az időzónát a **General settings** menüben ellenőrizd.
+- Az összesítésnél az `a` gombbal éred el a további beállításokat. Meglévő feladathoz válaszd a **6**-os menüpontot, majd a feladat sorszámát. Itt állíthatod be a forrásokat és a mountok védelmét, a tükörkönyvtár létrehozását (`15`), a kizárásokat, a szinkronizálást és a törlést, az archiválást, a helyi és SSH-s másolatokat, valamint az elő- és utóparancsokat. A hiányzó célkönyvtárakat készítsd elő, vagy ahol lehet, célonként engedélyezd a létrehozásukat a `force` beállítással. A szerkesztő nem hoz létre mentési könyvtárakat.
+- A feladatlistában a `c` gombbal készíthetsz másolatot egy feladatról. Az új feladat letiltva indul, de már így is külön tükörkönyvtár kell neki. Nézd át az örökölt archívum- és másolati célokat is, mert az írható útvonalak nem fedhetik egymást. Az `m` gombbal módosíthatod a sorrendet.
+- Enterrel megtarthatod az aktuális értéket. A `0` elfogadja a menüben végzett módosításokat és visszalép. A `:b` visszalép, a `:c` elveti az adott menüben vagy a varázslóban végzett módosításokat. A `:u` törli az opcionális beállítást, a `:i` visszaállítja az öröklést. Ha magát a `:c` szöveget szeretnéd beírni, duplázd meg az első kettőspontot (`::c`). Listában sorszámmal szerkeszthetsz egy elemet, az `a` újat vesz fel, az `m` áthelyez, az `r` eltávolít. Ahol lehet üres a lista, az `x` kifejezetten üres listát állít be.
+- Az **5**-ös menüpontban a közös alapértékeket módosíthatod. A beágyazott beállításokat mezőnként írhatod felül. Ha egy feladatnál szerkesztesz egy örökölt listát, a teljes lista helyére saját lista kerül. Az `exclude: []` például minden kizárást megszüntet ennél a feladatnál, a `:i` újra érvénybe lépteti az örökölt mintákat. Az alapértékek módosítása után nézd meg, melyik érték honnan származik és mi érvényesül a feladatnál.
+- Többsoros parancshoz írj `:m`-et, a végén pedig külön sorba `:end`-et. A `::end` szövegből `:end` lesz. Ha a parancs végén is kell sortörés, hagyj egy üres sort a lezárás előtt. A parancsot a szerkesztő változtatás nélkül tárolja. Később a mentést végző szolgáltatás jogosultságaival fut majd. Az MQTT-hitelesítést külön készítsd elő. Csak a változók nevét vagy a fájlok útvonalát add meg. A szerkesztő nem olvassa ki a hivatkozott titkokat, nem futtat parancsokat a konfigurációból, és nem kapcsolódik a brokerhez vagy az SSH-szerverhez.
+- A főmenü **7**-es pontja a mentőprogram sémája és útvonalszabályai alapján ellenőrzi a szerkesztett konfigurációt, az időzónát is megvizsgálja, az ütemezést pedig a Supercronic ellenőrzi. A **8**-as pontban áttekintheted a változásokat, a tényleges beállításokat és a feladatokat. A nyers YAML-ban a parancsok is látszanak, ezért a megjelenítéshez külön megerősítés kell. A **9**-es pont mentés előtt újra ellenőriz és jóváhagyást kér. A **0**-val kiléphetsz. Ha van még el nem mentett módosításod, mentheted, elvetheted vagy folytathatod a szerkesztést. A YAML-t továbbra is módosíthatod kézzel.
+
+### Mentés és a változások érvényesítése
+
+Alapbeállításokkal a szerkesztőben látható `/config/config.yaml` fájlt a hoston **a Compose-fájl mellett, `config.yaml` néven** találod. A **9**-es menüpontban erősítsd meg a mentést az `y` billentyűvel. Várd meg a `[SUCCESS] Configuration saved to /config/config.yaml` üzenetet. A sikeres ellenőrzés után a módosításaid még csak a memóriában vannak. Ha nem sikerül menteni, kilépés előtt a **8 → 1** menüpontban megnézheted a teljes YAML-t. Vigyázz, a parancsokban érzékeny adatok is lehetnek. Ha elveted a módosításokat vagy megszűnik a konténer, az el nem mentett változások elvesznek.
+
+Olyan írható könyvtárat válassz, amelyhez csak megbízható felhasználók férnek hozzá. A zároláshoz, a privát ideiglenes fájlokhoz, a biztonsági másolathoz és az atomi fájlcseréhez a teljes könyvtárat mountolni kell. Alapbeállításokkal a konténer a konfiguráció mellett lévő fájlokhoz is hozzáfér, köztük a `.env`-hez és a Compose-fájlhoz. A szerkesztő ezeket érintetlenül hagyja. Az SSH-kulcsokat tartsd a könyvtáron kívül. A `backup` továbbra is csak olvasásra kapja meg a konfigurációs fájlt.
+
+**WSL és külön konfigurációs könyvtár.** WSL alatt a `/mnt` alá csatolt Windows-meghajtókon előfordulhat, hogy a fájlrendszer akkor is `0777` jogosultságot jelez, ha csak a tulajdonosnak adtál hozzáférést. A szerkesztő ilyenkor nem írja ki a konfigurációt. A forráskód maradhat a Windows-meghajtón. A repository gyökerében lévő és a kész image-hez tartozó Compose-fájlban is megadhatsz a két szolgáltatásnak egy közös könyvtárat a Linux fájlrendszerén. A könyvtárnak indításkor már léteznie kell. Új telepítésnél futtasd a következő parancsokat a Compose-fájl könyvtárából.
+
+```bash
+export BACKUP_CONFIG_DIR="$HOME/.config/backupeverything"
+mkdir -p -m 700 "$BACKUP_CONFIG_DIR"
+docker compose run --rm configurator
+```
+
+Ha helyben módosítottad a forráskódot, az utolsó parancs helyett a `docker compose run --rm --build configurator` paranccsal indítsd a szerkesztőt. A fájlt a hoston a `$BACKUP_CONFIG_DIR/config.yaml` útvonalon találod. A további Compose-parancsoknál is legyen beállítva a változó. A Compose-fájl melletti `.env`-be is beírhatod a `BACKUP_CONFIG_DIR=/home/youruser/.config/backupeverything` sort a saját könyvtárad teljes útvonalával. A beállítás nem helyezi át a fájlokat. Ha már van konfigurációd, váltás előtt másold át biztonságosan. A külön mountokat használó példák továbbra is a saját könyvtárukban keresik a fájlt. Natív futtatáskor add meg a `--config "$BACKUP_CONFIG_DIR/config.yaml"` kapcsolót.
+
+A Compose alapból az image-ben beállított felhasználóval, rootként indítja a szerkesztőt. Az új fájl jogosultsága `0600`, konténerben rootként létrehozva a mountolt könyvtár UID-jét és GID-jét kapja. Meglévő fájlnál a tulajdonos és a jogosultságok a csere után és az időbélyeges másolaton is megmaradnak. Ha ez nem sikerül, ellenőrizd a fájl és a könyvtár jogosultságait. Saját Linux-felhasználóddal így indíthatod a szerkesztőt.
+
+```bash
+docker compose run --rm --user "$(id -u):$(id -g)" configurator
+```
+
+Módosításkor a korábbi fájl ugyanabba a könyvtárba kerül, például `config.yaml.bak.20261215-232000` néven. Névütközéskor sorszámot is kap. A másolatokat védd az illetéktelen hozzáféréstől, és gondoskodj a takarításukról. Változtatás nélkül a fájl érintetlen marad. A mentéshez rendes fájl, könyvtáron működő `flock`, hard link és atomi átnevezés kell. Kerüld a szimbolikus linkeket, a több néven elérhető konfigurációs fájlokat és azokat a fájlrendszereket, amelyek nem őrzik meg a Unix-jogosultságokat.
+
+A közös könyvtár zárolását a szerkesztő többi példánya figyelembe veszi, más programok viszont figyelmen kívül hagyhatják. Ütközéskor nyisd meg újra a konfigurációt, és egyeztesd a módosításokat. Hibás YAML, nem támogatott tag, horgony vagy alias esetén előbb javítsd kézzel a fájlt, vagy állíts vissza egy ellenőrzött másolatot. A formázás és a megjegyzések helye változhat, különösen átrendezéskor vagy a YAML újragenerálásakor.
+
+A külön futó szerkesztőkonténerből nem látszanak a host adatkönyvtárai. A sikeres ellenőrzésből nem derül ki, hogy rendben vannak-e a mountok, a jogosultságok és a hitelesítés, van-e elég hely, illetve sikerül-e a mentés és a visszaállítás. Ellenőrizd a tényleges környezetet, és különösen törlés engedélyezése előtt nézd át a dry-run kimenetét.
+
+A szerkesztő nem indítja újra a szolgáltatást. Első telepítéskor a konfiguráció mentése és a könyvtárak előkészítése után futtasd a hoston az alábbi parancsot.
+
+```bash
+docker compose up -d backup
+```
+
+Meglévő telepítésnél **hozd létre újra a konténert**. Az atomi csere után a külön fájlként mountolt konfiguráció még a régi inode-ra mutathat, az ütemező pedig az induláskor készített snapshotot használja. Egy sima újraindítással így kimaradhat a változás. A `run_on_startup` beállítású engedélyezett feladatok azonnal elindulhatnak.
+
+```bash
+docker compose up -d --force-recreate backup
+docker compose ps backup
+docker compose logs --tail=80 backup
+```
+
+### Közvetlen Docker-indítás és natív Linux
+
+A konfiguráció könyvtárából futtasd a két parancs egyikét. Az első a modern, a második a legacy image-et használja. A konténerben a `/config` erre a könyvtárra mutat, így a fájl és a korábbi változatok a konténer törlése után is megmaradnak. A Docker és a Compose a pull policy szerint letöltheti a hiányzó image-et. A letöltéshez a Docker daemonnak el kell érnie a registryt.
+
+```bash
+docker run --rm -it --network none \
+  -e TERM="${TERM:-xterm}" -e NO_COLOR \
+  --user "$(id -u):$(id -g)" -v "$PWD:/config" \
+  --entrypoint /usr/local/bin/backup-config \
+  ghcr.io/redakker/backupeverything:latest \
+  --config /config/config.yaml
+```
+
+```bash
+docker run --rm -it --network none \
+  -e TERM="${TERM:-xterm}" -e NO_COLOR \
+  --user "$(id -u):$(id -g)" -v "$PWD:/config" \
+  --entrypoint /usr/local/bin/backup-config \
+  ghcr.io/redakker/backupeverything:latest-legacy \
+  --config /config/config.yaml
+```
+
+Linuxon közvetlenül is elindíthatod az [önálló Bash scriptet](backupeverything-config.sh). Alapból a script tényleges helye mellett keresi a fájlt, akkor is, ha másik könyvtárból indítod.
+
+```bash
+./backupeverything-config.sh
+bash backupeverything-config.sh
+./backupeverything-config.sh --config /srv/backup/config.yaml
+NO_COLOR=1 ./backupeverything-config.sh
+./backupeverything-config.sh --help
+```
+
+Az indításhoz elég a Bash 4.4. A helyi szerkesztéshez kell a mentőprogram megfelelő verziója a script melletti `scripts/lib` könyvtárral, vagy egy kompatibilis `backup` a `PATH`-on. Szükség van még a Mike Farah-féle yq v4-re, legalább 1.6-os jq-ra, a Supercronicra, a tzdata, GNU coreutils és util-linux csomagokra, valamint a cmp parancsra. A mentés összes függőségét a [natív futtatásnál](#futtatás-közvetlenül-linuxon) találod. Közvetlen Linux-útvonalakhoz állítsd be a `HOST_ROOT=''` értéket. A kézi indítás a következő alkalommal már az új fájlt olvassa. A felügyelt ütemezőt indítsd újra, hogy frissüljön a snapshot.
+
+Ha csak a scriptet töltötted le, vagy hiányzik valamelyik eszköz, a teljes szerkesztés futhat a kiválasztott helyi Docker image-ben a saját UID-ddel és GID-ddel. A hiányzó image letöltéséhez az indító megerősítést kér. A `BACKUP_IMAGE` értékét exportáld a shellben, vagy írd be közvetlenül a konfiguráció könyvtárában lévő `.env` fájlba. A shellben megadott értéknek van elsőbbsége. Debian 9-en használd a legacy taget. A kész image-es telepítés alapértéke `latest-legacy`. Összetettebb Compose-helyettesítéseknél exportáld a feloldott értékeket, vagy indítsd a szerkesztőt a Compose-zal. A script nem futtatja a `.env` tartalmát. Ha egyik módon sem tudja ellenőrizni a konfigurációt, mentés nélkül kilép.
+
+A `--no-color` kapcsolóval, a `NO_COLOR` változóval vagy a `TERM=dumb` beállítással kikapcsolhatod a színeket. Átirányított be- vagy kimenetnél a színezés automatikusan kikapcsol. A kilépési kód `0` szabályos kilépéskor és a módosítások elvetésekor, `1` fájlhiba vagy megszakadó bemenet (EOF), `2` hibás paraméterezés, `3` hiányzó futtatási környezet, `130` SIGINT és `143` SIGTERM esetén. Ha a konténer el sem indul, a Docker saját hibakódot adhat.
 
 ## Gyorsindítás
 
@@ -185,7 +327,7 @@ A [gyakorlati példák](#gyakorlati-példák) között találsz többfeladatos k
 ```yaml
 services:
   backup:
-    build:
+    build: &runtime
       context: .
       target: runtime
       args:
@@ -202,7 +344,7 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ./config.yaml
+        source: "${BACKUP_CONFIG_DIR:-.}/config.yaml"
         target: /app/config.yaml
         read_only: true
         bind:
@@ -215,6 +357,33 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  configurator:
+    build: *runtime
+    profiles: [tools]
+    entrypoint: ["/usr/local/bin/backup-config"]
+    command: ["--config", "/config/config.yaml"]
+    environment:
+      TERM: ${TERM:-xterm}
+      NO_COLOR:
+      BACKUP_HOST_ROOT: "${BACKUP_HOST_ROOT:-/}"
+    volumes:
+      - type: bind
+        source: "${BACKUP_CONFIG_DIR:-.}"
+        target: /config
+        bind:
+          create_host_path: false
+    network_mode: none
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    healthcheck:
+      disable: true
+    stdin_open: true
+    tty: true
+    restart: "no"
 
 volumes:
   state:
@@ -451,6 +620,7 @@ A helyi adatútvonalak a mountolt könyvtárfán belül abszolútak. Szóköz le
 | --- | --- | --- |
 | `HOST_ROOT` | `/host` | Linuxon közvetlen futtatáshoz add meg a `HOST_ROOT=''` értéket. Ezzel a YAML-beli `/srv/photos` a hoston is `/srv/photos`. Alapbeállításnál a program ugyanezt az útvonalat a `/host` alatt keresi. |
 | `BACKUP_HOST_ROOT` | `/` | Ha csak a `/mnt` alatt lévő könyvtárakra van szükség, a Compose `.env` fájljában add meg a `BACKUP_HOST_ROOT=/mnt` értéket. A könyvtárnak már léteznie kell. A YAML-beli `/srv/photos` ilyenkor a hoston a `/mnt/srv/photos`. Kihagyva a Compose a host teljes `/` könyvtárát átadja a konténernek. |
+| `BACKUP_CONFIG_DIR` | `.` | A hoston már létező könyvtár a `config.yaml` és a szerkesztő által készített biztonsági másolatok számára. A gyökérkönyvtárban lévő és a kész image-hez tartozó Compose-fájlban használható. |
 | `BACKUP_IMAGE` | `ghcr.io/redakker/backupeverything:latest-legacy` | A kész image-et használó Compose-fájlhoz a `.env`-ben add meg, ha egy másik közzétett taget vagy digestet szeretnél használni. |
 | `BACKUP_CONFIG` | `/app/config.yaml` | Ha közvetlenül Linuxon futtatsz, és a konfiguráció a repository gyökérkönyvtárában van, használd a `BACKUP_CONFIG="$PWD/config.yaml"` értéket. Az alapérték a konténerben használt útvonal. A parancssori `--config` minden esetben felülírja. |
 | `BACKUP_STATE_DIR` | `/app/state` | Közvetlen Linux-futtatásnál a `BACKUP_STATE_DIR="$HOME/.local/state/backupeverything/state"` a mentést futtató felhasználó saját könyvtárába teszi a lockfájlokat, a jelentéseket és alapbeállításnál a logokat. A könyvtár tulajdonosa a mentést futtató felhasználó legyen. A Compose az alapértelmezett útvonalra mountolja az állapotot tároló named volume-ot. |

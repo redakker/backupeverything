@@ -5,3 +5,4 @@
 !scripts/**
 !tests/
 !tests/**
+!backupeverything-config.sh

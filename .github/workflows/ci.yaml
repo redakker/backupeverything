@@ -62,21 +62,23 @@ jobs:
             docker build --target runtime --build-arg BACKUP_BASE_IMAGE -t docker-backup:local .
           fi
           "${build[@]}" --target test --build-arg BACKUP_BASE_IMAGE -t docker-backup:test .
+      - name: Smoke test the installed configuration editor
+        run: docker run --rm --network none --entrypoint /usr/local/bin/backup-config docker-backup:local --help
       - name: ShellCheck and configuration validation
         if: matrix.build == 'modern'
         run: docker run --rm -v "$PWD:/repo:ro" docker-backup:test bash /repo/tests/check.sh
       - name: Validate Compose files
         run: |
-          docker compose config --quiet
-          docker compose -f docker-compose.image.example.yaml config --quiet
+          docker compose --profile tools config --quiet
+          docker compose -f docker-compose.image.example.yaml --profile tools config --quiet
           for tag in latest previous latest-legacy previous-legacy; do
-            actual=$(BACKUP_IMAGE="$IMAGE:$tag" docker compose -f docker-compose.image.example.yaml config --images)
+            actual=$(BACKUP_IMAGE="$IMAGE:$tag" docker compose -f docker-compose.image.example.yaml --profile tools config --images | sort -u)
             test "$actual" = "$IMAGE:$tag"
           done
           for compose in examples/*/docker-compose.yaml; do
             directory="$(dirname "$compose")"
             cp "$directory/.env.example" "$directory/.env"
-            docker compose -f "$compose" config --quiet
+            docker compose -f "$compose" --profile tools config --quiet
           done
       - name: Unit and service integration tests
         run: docker run --rm docker-backup:test

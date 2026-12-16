@@ -55,7 +55,8 @@ RUN set -eu; \
     fi
 COPY --from=downloads /downloads/ /usr/local/bin/
 COPY scripts/ /app/scripts/
-RUN chmod 0755 /app/scripts/*.sh && ln -s /app/scripts/backup.sh /usr/local/bin/backup
+COPY backupeverything-config.sh /usr/local/bin/backup-config
+RUN chmod 0755 /usr/local/bin/backup-config /app/scripts/*.sh && ln -s /app/scripts/backup.sh /usr/local/bin/backup
 ENV HOST_ROOT=/host BACKUP_CONFIG=/app/config.yaml BACKUP_STATE_DIR=/app/state BACKUP_RUN_DIR=/app/run
 WORKDIR /app
 HEALTHCHECK --interval=30s --timeout=5s --start-period=1m CMD ["/app/scripts/healthcheck.sh"]

@@ -1,6 +1,6 @@
 services:
   backup:
-    build:
+    build: &runtime
       context: ../..
       target: runtime
       args:
@@ -70,6 +70,33 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  configurator:
+    build: *runtime
+    profiles: [tools]
+    entrypoint: ["/usr/local/bin/backup-config"]
+    command: ["--config", "/config/config.yaml"]
+    environment:
+      TERM: ${TERM:-xterm}
+      NO_COLOR:
+      TZ: ${TZ:-UTC}
+    volumes:
+      - type: bind
+        source: .
+        target: /config
+        bind:
+          create_host_path: false
+    network_mode: none
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    healthcheck:
+      disable: true
+    stdin_open: true
+    tty: true
+    restart: "no"
 
 volumes:
   state:

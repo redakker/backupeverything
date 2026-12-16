@@ -7,6 +7,7 @@ backupeverything mirrors Linux files and directories with rsync. Configure sourc
 ## Contents
 
 - [Deploy from a published image](#deploy-from-a-published-image)
+- [Interactive configuration editor](#interactive-configuration-editor)
 - [Quick start](#quick-start)
 - [How backups work](#how-backups-work)
 - [Host filesystem and mounts](#host-filesystem-and-mounts)
@@ -27,12 +28,12 @@ backupeverything mirrors Linux files and directories with rsync. Configure sourc
 
 ## Deploy from a published image
 
-Put these three files in one directory on the production server.
+Use a dedicated deployment directory. After selecting an image, run `docker compose run --rm configurator` to create or edit the configuration before starting the service. See the [editor walkthrough](#interactive-configuration-editor).
 
 | File | What to use |
 | --- | --- |
 | `docker-compose.yaml` | Save [docker-compose.image.example.yaml](docker-compose.image.example.yaml) under this name. |
-| `config.yaml` | Use your existing backup configuration or adapt the [minimal example](examples/minimal/config.yaml). Make sure the sources and any required destination and log directories exist. |
+| `config.yaml` | Create it with the editor, keep your existing file or adapt the [minimal example](examples/minimal/config.yaml). Make sure the sources and any required destination and log directories exist. |
 | `.env` | Start from [.env.example](.env.example). Set `BACKUP_HOST_ROOT` if you want to expose a smaller existing host tree. |
 
 ### Choose an image
@@ -65,6 +66,8 @@ docker compose logs --tail=80 backup
 
 To roll back, change the tag in `.env` from `latest-legacy` to `previous-legacy` or from `latest` to `previous`. Repeat the commands above. To return to the current image, restore the original tag and repeat the commands. A shell variable named `BACKUP_IMAGE` overrides `.env`. Rolling back the image leaves your configuration, state and backups in place. The rollback tags move with subsequent publications.
 
+The editor updates with the backup image. The next editor session uses the selected image according to the pull policy. A mutable tag can point to a different digest from the running container. After pulling an update, use `docker compose up -d --force-recreate backup` to put the service on the intended version.
+
 ### How publication works
 
 Each push to `main` starts [CI](.github/workflows/ci.yaml). The modern and legacy builds must both pass their checks, including Compose, unit, service and Docker integration tests. The modern job also runs ShellCheck and configuration checks. Pull requests only build and test. To run manually, select **Actions → CI → Run workflow** and choose a branch. Only the current commit on `main` can publish. Selecting `cleanup_dry_run` still publishes images but lists obsolete versions without deleting them.
@@ -79,6 +82,138 @@ After verifying both profiles, CI previews untagged versions with [ghcr-cleanup-
 - **`manifest unknown`.** Check `docker compose config --images` and the package's tags. Confirm that CI published the requested profile. On a first deployment use its current tag. A local build or a successful pull request alone creates no GHCR tags.
 - **`unauthorized` or `denied` on pull.** Check package visibility. For a public package, try `docker --config "$(mktemp -d)" pull ghcr.io/redakker/backupeverything:latest-legacy` to rule out stale credentials. Substitute the intended tag.
 - **CI cannot push or delete.** Check that the package is linked to `redakker/backupeverything` and review **Package settings → Manage Actions access**. The workflow uses the built-in `GITHUB_TOKEN` with `packages: write` for publication and cleanup. [Deleting versions requires the repository to have admin access to the package](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry#authenticating-in-a-github-actions-workflow). A cleanup error can occur after both new images are already live.
+
+## Interactive configuration editor
+
+**For Docker deployments, start here.** Put the [published-image Compose file](docker-compose.image.example.yaml) in the deployment directory as `docker-compose.yaml` and select the image in `.env` as described above. Keep your existing `config.yaml` there or let the editor create it before the first startup. You only need Docker and Compose on the host. Both images include the editor, validator and tools. You can skip the Git checkout and separate script download.
+
+```bash
+docker compose run --rm configurator
+```
+
+The `tools` profile is selected automatically when you name the service. Ordinary `docker compose up -d` leaves it out. The editor runs offline and exits with the temporary container. It works whether `backup` is running or stopped. With an older Compose file, add the `configurator` service from the matching example and pull an image that includes the editor. In a local checkout, both services use the same runtime build settings. Rebuild the editor with `docker compose run --rm --build configurator` after source changes.
+
+### Create or edit jobs
+
+Here is an abbreviated first session. Use your own paths within the selected host tree.
+
+```text
+ BACKUPEVERYTHING  /  Configuration Editor
+ Configuration  /config/config.yaml
+ Project        docker-backup
+ Backend        Docker / legacy
+ Backup jobs    0 configured / 0 enabled
+ Status         No unsaved changes
+ Validation     New draft
+
+ MAIN MENU
+   1. General settings
+   2. Scheduler settings
+   3. Logging settings
+   4. MQTT settings
+   5. Default job settings
+   6. Manage backup jobs
+   7. Validate configuration
+   8. Preview configuration and changes
+   9. Save configuration
+   0. Exit
+Select an option > 6
+Job number or action > a
+
+ CREATE BACKUP JOB / Step 1 of 5 - Job name
+Unique job name > documents
+Schedule type > 7
+Time (HH:MM) > 03:00
+[SUCCESS] Schedule configured in draft. Daily at 03:00 (0 3 * * *)
+First source file or directory > /srv/documents
+Another source path, e to edit, Enter to finish >
+Mirror destination > /mnt/backup/documents
+Add job to draft? (y / a advanced / :b back / n cancel) > y
+[SUCCESS] Job 'documents' added to the draft.
+```
+
+- Enter a source per line, then press Enter on a blank line. The schedule menu also covers minute and hour intervals, weekly and monthly schedules and custom five-field cron. Steps restart at calendar boundaries. Check the timezone under **General settings**.
+- Choose `a` at review for advanced settings. In an existing deployment choose **6** and a job number. Edit protected sources, mirror creation (`15`), exclusions, sync and deletion, archives, local or SSH copies, mount guards and commands. Prepare missing directories or explicitly enable `force` on each supported destination. The editor creates no backup directories. Use `c` in the job list to clone into a separate mirror. A clone starts disabled and needs disjoint write paths even while disabled. Review inherited archive and copy destinations. Use `m` to move a job.
+- Press Enter to keep a value. `0` accepts a section and goes back, `:b` goes back, `:c` cancels the current section or wizard. Use `:u` to unset optional fields and `:i` to inherit. Double a leading colon to enter a literal token, for example `::c`. In a list, enter a number to edit, `a` to add, `m` to move and `r` to remove. `x` writes an empty list where allowed.
+- **5** changes global job defaults. Nested maps merge field by field. Editing an inherited list replaces the whole list for that job. For instance, `exclude: []` clears all exclusions while `:i` restores inheritance. Review the origin labels and effective configuration when changing defaults.
+- At a command prompt use `:m` for multiline input. End with `:end` alone, use `::end` for a literal terminator and add a final blank line for a trailing newline. Commands are stored literally and run later with the backup service's privileges. Configure MQTT credentials separately. Enter only variable names or file paths. The editor never reads the referenced secrets, runs hooks or contacts the broker or SSH servers.
+- Return to the main menu. **7** checks the draft with the engine schema, timezone data, path conflict rules and Supercronic. **8** shows changes, effective settings or job summaries. Raw YAML can expose commands and requires confirmation. **9** validates again and asks before writing. **0** offers to save, discard or return if you have unsaved changes. You can still edit YAML manually.
+
+### Save and apply
+
+With the default Compose mounts, `/config/config.yaml` in the editor is **`config.yaml` next to the Compose file on the host**. After **9**, confirm with `y`. Wait for `[SUCCESS] Configuration saved to /config/config.yaml`. Validation alone leaves the draft in memory. If saving fails, **8 → 1** lets you review the raw draft before leaving. It may contain sensitive commands. Discarding the draft or removing the container loses unsaved changes.
+
+Choose a trusted, writable configuration directory. The editor needs the whole directory for locking, private temporary files, backups and atomic replacement. The default bind exposes neighboring files including `.env` and Compose YAML. The editor leaves them alone, but the bind gives access to them. Keep SSH keys outside this directory. The backup service only needs a read-only file bind.
+
+**WSL and dedicated configuration directories.** Some Windows drives under `/mnt` report mode `0777` even for private files. The editor refuses to write the draft there. You can keep the checkout on the Windows drive. With the repository or published-image Compose file, choose an existing Linux directory for both services. For a new deployment, run these commands from the Compose directory.
+
+```bash
+export BACKUP_CONFIG_DIR="$HOME/.config/backupeverything"
+mkdir -p -m 700 "$BACKUP_CONFIG_DIR"
+docker compose run --rm configurator
+```
+
+In a checkout with local code changes, use `docker compose run --rm --build configurator`. The host file is now `$BACKUP_CONFIG_DIR/config.yaml`. Keep the variable exported for subsequent Compose commands or put `BACKUP_CONFIG_DIR=/home/youruser/.config/backupeverything` with your actual absolute path in the deployment's `.env`. Changing this setting does not move existing files. Copy an existing configuration securely before switching. Selective examples still use their own directory. For native use, pass `--config "$BACKUP_CONFIG_DIR/config.yaml"` explicitly.
+
+The default Compose user is the image user (root). A new file uses mode `0600` and, as container root, the mounted directory's UID/GID. Existing files and timestamped backups retain ownership and permissions. If preservation fails, check access to the file and directory. To run as your Linux user, use the following command.
+
+```bash
+docker compose run --rm --user "$(id -u):$(id -g)" configurator
+```
+
+A changed file gets a sibling backup such as `config.yaml.bak.20261215-232000` with a suffix on collision. Keep these private and manage their retention yourself. Unchanged files are left untouched. Saving requires regular files, directory `flock`, hard links and atomic rename. Avoid symlinks, hard-linked configurations and filesystems that cannot preserve Unix permissions. Advisory locks coordinate editors sharing the directory. Other programs can ignore them. If a change is detected, reopen and reconcile your edits. On invalid YAML or unsupported tags, anchors or aliases, correct the original manually or restore a known good backup before reopening. Comments and layout can change, especially after reordering or regenerating YAML.
+
+Docker validation cannot inspect host files in the isolated editor. A valid configuration says nothing about live mounts, permissions, free space, authentication, backup or restore success. Check the actual deployment and review a dry run, especially before enabling deletion. The editor never restarts the service. For a first installation, after saving and preparing the data paths, run this on the host.
+
+```bash
+docker compose up -d backup
+```
+
+After editing an existing deployment, **recreate the service**. An individual file bind can still point to the old inode after atomic replacement, and the scheduler uses a startup snapshot. A restart alone may miss the change. Enabled `run_on_startup` jobs may run immediately.
+
+```bash
+docker compose up -d --force-recreate backup
+docker compose ps backup
+docker compose logs --tail=80 backup
+```
+
+### Direct Docker and native Linux
+
+Run one of these commands from the configuration directory. The first uses the modern image and the second uses legacy. `/config` maps to that directory, so the file and its backups outlive the container. Docker and Compose can pull a missing image according to their pull policy. The daemon needs registry access for a pull.
+
+```bash
+docker run --rm -it --network none \
+  -e TERM="${TERM:-xterm}" -e NO_COLOR \
+  --user "$(id -u):$(id -g)" -v "$PWD:/config" \
+  --entrypoint /usr/local/bin/backup-config \
+  ghcr.io/redakker/backupeverything:latest \
+  --config /config/config.yaml
+```
+
+```bash
+docker run --rm -it --network none \
+  -e TERM="${TERM:-xterm}" -e NO_COLOR \
+  --user "$(id -u):$(id -g)" -v "$PWD:/config" \
+  --entrypoint /usr/local/bin/backup-config \
+  ghcr.io/redakker/backupeverything:latest-legacy \
+  --config /config/config.yaml
+```
+
+For native execution use the [single Bash script](backupeverything-config.sh). The default file is beside the resolved script, even from a different working directory.
+
+```bash
+./backupeverything-config.sh
+bash backupeverything-config.sh
+./backupeverything-config.sh --config /srv/backup/config.yaml
+NO_COLOR=1 ./backupeverything-config.sh
+./backupeverything-config.sh --help
+```
+
+The launcher supports Bash 4.4. Local editing needs the matching engine libraries beside the script under `scripts/lib` or from a compatible `backup` on `PATH`, Mike Farah yq v4, jq 1.6+, Supercronic, tzdata, GNU coreutils, cmp and util-linux. See [native operation](#running-directly-on-linux) for the full engine requirements. Set `HOST_ROOT=''` for direct Linux paths. Native CLI runs read the file on the next invocation. Restart a supervised scheduler to refresh its snapshot.
+
+With just the script or missing tools, the launcher can delegate the entire session to the selected local Docker image as your UID/GID. It asks before pulling a missing image. Export `BACKUP_IMAGE` or use a literal assignment in the configuration directory's `.env`. The shell wins. Use the legacy tag on Debian 9. The published default is `latest-legacy`. For complex Compose interpolation, export resolved values or invoke Compose directly. The launcher never sources `.env`. If no backend is available it exits without saving.
+
+Use `--no-color`, `NO_COLOR` or `TERM=dumb` for plain text. Piped sessions also use plain text. Editor exits are `0` for normal exit or explicit discard, `1` for input or file failure including EOF, `2` for usage, `3` for unavailable backend, `130` for SIGINT and `143` for SIGTERM. Docker may return its own launch errors.
 
 ## Quick start
 
@@ -181,7 +316,7 @@ Use the [practical examples](#practical-examples) for multiple jobs, archives, e
 ```yaml
 services:
   backup:
-    build:
+    build: &runtime
       context: .
       target: runtime
       args:
@@ -198,7 +333,7 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ./config.yaml
+        source: "${BACKUP_CONFIG_DIR:-.}/config.yaml"
         target: /app/config.yaml
         read_only: true
         bind:
@@ -211,6 +346,33 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  configurator:
+    build: *runtime
+    profiles: [tools]
+    entrypoint: ["/usr/local/bin/backup-config"]
+    command: ["--config", "/config/config.yaml"]
+    environment:
+      TERM: ${TERM:-xterm}
+      NO_COLOR:
+      BACKUP_HOST_ROOT: "${BACKUP_HOST_ROOT:-/}"
+    volumes:
+      - type: bind
+        source: "${BACKUP_CONFIG_DIR:-.}"
+        target: /config
+        bind:
+          create_host_path: false
+    network_mode: none
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    healthcheck:
+      disable: true
+    stdin_open: true
+    tty: true
+    restart: "no"
 
 volumes:
   state:
@@ -421,6 +583,7 @@ Local data paths are absolute within the mounted tree, reject dot segments, and 
 | --- | --- | --- |
 | `HOST_ROOT` | `/host` | Set `HOST_ROOT=''` for a direct Linux run so `/srv/photos` points to the host's `/srv/photos`. By default the process resolves that YAML path under `/host`. |
 | `BACKUP_HOST_ROOT` | `/` | Set `BACKUP_HOST_ROOT=/mnt` in Compose's `.env` to expose only that existing host tree. Then `/srv/photos` in YAML resolves to `/mnt/srv/photos` on the host. If omitted, the default Compose file exposes the host's `/`. |
+| `BACKUP_CONFIG_DIR` | `.` | Existing host directory for `config.yaml` and its editor backups in the main local-build and published-image Compose files. |
 | `BACKUP_IMAGE` | `ghcr.io/redakker/backupeverything:latest-legacy` | Set in `.env` for the image-based Compose file to select a published tag or digest. |
 | `BACKUP_CONFIG` | `/app/config.yaml` | Set `BACKUP_CONFIG="$PWD/config.yaml"` when running directly on Linux with the config in your checkout. The default is the container's config path. CLI `--config` overrides it. |
 | `BACKUP_STATE_DIR` | `/app/state` | Set `BACKUP_STATE_DIR="$HOME/.local/state/backupeverything/state"` for a native run to keep locks, reports, and default run logs under the backup user's home directory. The backup user must own this path. Compose mounts the named state volume at the default path. |

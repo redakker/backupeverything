@@ -9,3 +9,5 @@
 examples/*/ssh/
 **/.env
 *.partial
+config.yaml.bak.*
+.backup-config.*/

@@ -2,25 +2,38 @@
 
 config_error() { printf 'CONFIG_INVALID: %s\n' "$*" >&2; }
 
+valid_timezone() {
+    [[ $1 =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ &&
+       -f /usr/share/zoneinfo/$1 && $1 != posix/* && $1 != right/* && $1 != localtime ]]
+}
+
+valid_schedule() {
+    supercronic -test /dev/stdin <<< "$1 true" >/dev/null 2>&1
+}
+
+decode_config() {
+    yq -N -o=json -I=0 '{"data": ., "keys": [.. | select(tag == "!!map") | keys]}' -- "$1" |
+        jq -c '(first(.keys[] | group_by(.)[] | select(length > 1) | .[0]) // null) as $duplicate |
+            if $duplicate != null then error("duplicate YAML key: " + ($duplicate|tostring)) else .data end'
+}
+
 load_config() {
     local file=$1 json rows name schedule tool target
     for tool in yq jq supercronic; do
         command -v "$tool" >/dev/null || { config_error "required executable is missing: $tool"; return 2; }
     done
     [[ -f $file && -r $file ]] || { config_error "cannot read $file"; return 2; }
-    json=$(yq -N -o=json -I=0 '{"data": ., "keys": [.. | select(tag == "!!map") | keys]}' -- "$file" |
-        jq -c '(first(.keys[] | group_by(.)[] | select(length > 1) | .[0]) // null) as $duplicate |
-            if $duplicate != null then error("duplicate YAML key: " + ($duplicate|tostring)) else .data end') ||
+    json=$(decode_config "$file") ||
         { config_error "invalid YAML in $file"; return 2; }
     CONFIG=$(jq -ces --arg tz "${TZ:-}" -f "$LIB/config.jq" <<< "$json") ||
         { config_error "validation failed for $file"; return 2; }
     target=$(jq -r '.timezone' <<< "$CONFIG") || return 2
-    [[ -f /usr/share/zoneinfo/$target && $target != posix/* && $target != right/* && $target != localtime ]] ||
+    valid_timezone "$target" ||
         { config_error "timezone: unknown IANA timezone $target"; return 2; }
     export TZ=$target
     rows=$(jq -r '.jobs[] | [.name,.schedule] | @tsv' <<< "$CONFIG") || return 2
     while IFS=$'\t' read -r name schedule; do
-        if ! supercronic -test /dev/stdin <<< "$schedule true" >/dev/null 2>&1; then
+        if ! valid_schedule "$schedule"; then
             config_error "jobs[$name].schedule: invalid cron expression '$schedule'"
             return 2
         fi

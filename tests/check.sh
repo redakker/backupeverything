@@ -3,6 +3,7 @@ set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 shellcheck -ax -P SCRIPTDIR scripts/backup.sh
+shellcheck -x -P SCRIPTDIR backupeverything-config.sh
 # The entrypoints share libraries with backup.sh, which checks their sourced bodies above.
 shellcheck -x -P SCRIPTDIR scripts/entrypoint.sh scripts/healthcheck.sh tests/check.sh
 cat scripts/lib/retention.sh scripts/lib/remote.sh | shellcheck -s bash -
@@ -27,11 +28,37 @@ done
 # shellcheck disable=SC2016
 yq -e '.services.backup.image == "${BACKUP_IMAGE:-ghcr.io/redakker/backupeverything:latest-legacy}"' \
     docker-compose.image.example.yaml >/dev/null
-cmp <(yq -o=json 'del(.services.backup.build)' docker-compose.yaml) \
-    <(yq -o=json 'del(.services.backup.image)' docker-compose.image.example.yaml)
+cmp <(yq -o=json 'del(.services.backup.build,.services.configurator.build)' docker-compose.yaml) \
+    <(yq -o=json 'del(.services.backup.image,.services.configurator.image)' docker-compose.image.example.yaml)
 
+for compose in docker-compose*.yaml examples/*/docker-compose.yaml; do
+    config_dir=.
+    # Check literal interpolation in the main deployments. Selective examples use local fixtures.
+    # shellcheck disable=SC2016
+    [[ $compose == examples/* ]] || config_dir='${BACKUP_CONFIG_DIR:-.}'
+    yq -o=json '.' "$compose" | jq -e --arg dir "$config_dir" '
+      .services.backup as $backup | .services.configurator |
+      .profiles==["tools"] and .entrypoint==["/usr/local/bin/backup-config"] and
+      .command==["--config","/config/config.yaml"] and
+      .image==$backup.image and .build==$backup.build and
+      .volumes==[{type:"bind",source:$dir,target:"/config",bind:{create_host_path:false}}] and
+      ([$backup.volumes[] | select(.target=="/app/config.yaml")] ==
+        [{type:"bind",source:($dir+"/config.yaml"),target:"/app/config.yaml",read_only:true,bind:{create_host_path:false}}]) and
+      .network_mode=="none" and .restart=="no" and .stdin_open and .tty and
+      .healthcheck.disable and (.privileged or .depends_on or .ports or .env_file|not)' >/dev/null
+done
+
+# Exercise real edits, including the database heredocs and all inherited fields.
+roundtrip=$(mktemp -d)
+trap 'rm -rf -- "${roundtrip:?}"' EXIT
 for config in config.example.yaml examples/*/config.yaml; do
     HOST_ROOT='' bash scripts/backup.sh --config "$config" --validate
+    cp -- "$config" "$roundtrip/config.yaml"
+    HOST_ROOT='' bash backupeverything-config.sh --config "$roundtrip/config.yaml" \
+        <<< $'1\n1\nroundtrip\n0\n9\ny\n0' > "$roundtrip/output"
+    HOST_ROOT='' bash scripts/backup.sh --config "$roundtrip/config.yaml" --validate
+    cmp <(yq -o=json '.' "$config" | jq -S '.name="roundtrip"') \
+        <(yq -o=json '.' "$roundtrip/config.yaml" | jq -S .)
 done
 
 for readme in README.md README.hu.md; do

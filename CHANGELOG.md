@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add a terminal configuration editor with guided scheduling, inheritance-aware job and service settings, validated atomic saves and timestamped backups. Run `docker compose run --rm configurator` with either runtime image or use `backupeverything-config.sh` on Linux. Recreate the backup service after saving.
+- Show save failures beside the editor prompt and check private staging permissions before writing. Set `BACKUP_CONFIG_DIR` in the main Compose deployments to store the configuration on a Linux filesystem when the checkout is on a Windows drive in WSL.
 - Publish modern and legacy runtime images to GHCR after CI passes on main. Keep one rollback image per profile, prune unreachable manifests and provide a Compose example for deploying either profile.
 - Add a Rocky Linux 8 build for Docker Engine 19.03 while keeping the Debian Trixie build as the default.
 - Use `/srv/backupeverything` for the supplied example paths.

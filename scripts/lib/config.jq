@@ -117,6 +117,14 @@ def options($f):
   | field($f; "copies"; list($f + ".copies"; copy($f + ".copies[]")))
   | mount_fields($f);
 
+def derive_archive:
+  . as $job
+  | if .archive.enabled then
+      .archive |= (.directory //= ($job.destination + ".archives/" + $job.name)
+                   | .min_free_space_mb //= $job.sync.min_free_space_mb)
+      | .copies |= map(.min_free_space_mb //= $job.sync.min_free_space_mb)
+    else . end;
+
 def job($defaults):
   ("jobs[" + (if type == "object" and (.name | clean) then .name else "?" end) + "]") as $f
   | object($f; job_fields + ["name","schedule","sources","destination","force"])
@@ -137,12 +145,12 @@ def job($defaults):
       "source paths overlap")
   | mount_rules($f; .destination)
   | check($f + ".copies"; .archive.enabled or (.copies | length) == 0; "copies require archive.enabled")
-  | if .archive.enabled then
-      .archive |= (.directory //= ($job.destination + ".archives/" + $job.name)
-                   | .min_free_space_mb //= $job.sync.min_free_space_mb
-                   | mount_rules($f + ".archive"; .directory))
-      | .copies |= map(.min_free_space_mb //= $job.sync.min_free_space_mb)
-    else . end;
+  | derive_archive
+  | if .archive.enabled then .archive |= mount_rules($f + ".archive"; .directory) else . end;
+
+def mqtt_defaults:
+  ({enabled:false,retain:true,qos:1,timeout_seconds:5,attempts:2,tls:{enabled:false}} * .)
+  | .port //= (if .tls.enabled then 8883 else 1883 end);
 
 def mqtt:
   object("mqtt"; ["enabled","host","port","username_env","password_env","username_file","password_file",
@@ -162,8 +170,7 @@ def mqtt:
   | field("mqtt"; "tls"; object("mqtt.tls"; ["enabled","ca_file"])
     | field("mqtt.tls"; "enabled"; boolean("mqtt.tls.enabled"))
     | field("mqtt.tls"; "ca_file"; data_path("mqtt.tls.ca_file")))
-  | ({enabled:false,retain:true,qos:1,timeout_seconds:5,attempts:2,tls:{enabled:false}} * .)
-  | .port //= (if .tls.enabled then 8883 else 1883 end)
+  | mqtt_defaults
   | check("mqtt.host"; (.enabled | not) or has("host"); "required when MQTT is enabled")
   | check("mqtt.username_env"; (has("username_env") and has("username_file")) | not; "choose one username source")
   | check("mqtt.password_env"; (has("password_env") and has("password_file")) | not; "choose one password source")
@@ -196,6 +203,28 @@ def validate_conflicts:
           then fail(($a.job + " " + $a.field); $a.path + " overlaps " + $b.job + " " + $b.field + " " + $b.path)
           else . end));
 
+def root_defaults:
+  ({
+    name:"docker-backup",scheduler:{parallel_jobs:false},
+    logging:{retention_days:10,level:"info"},mqtt:{},
+    defaults:{enabled:true,preserve_path:true,run_on_startup:false,exclude:[],pre_commands:[],post_commands:[],copies:[],
+              sync:{delete:false,min_free_space_mb:1024,hardlinks:false,acls:false,xattrs:false},
+              archive:{enabled:false,format:"tar.gz",retention_count:5}}
+  } * .)
+  | .timezone //= (if $tz == "" then "UTC" else $tz end);
+def topic_default: . as $root | .mqtt.topic //= ("/backup/" + $root.name);
+
+# Read-only hints for incomplete forms. Only the normal, unparameterized
+# validation path below can produce a runtime configuration with paths.
+if $ARGS.named.inspect == "draft" then
+  .[0] | root_defaults | .mqtt |= mqtt_defaults | topic_default
+  | .defaults |= (. as $raw | try options("defaults") catch $raw)
+  | .jobs |= map(. as $raw | try options("job") catch $raw)
+  | .defaults as $defaults | .jobs |= map($defaults * . | derive_archive)
+elif $ARGS.named.inspect == "schedule" then .[0] | schedule("schedule")
+elif $ARGS.named.inspect == "mqtt" then .[0] | mqtt
+elif $ARGS.named.inspect == "copy" then .[0] | copy("copy")
+else
 check("configuration"; length == 1; "expected exactly one YAML document") | .[0]
 | object("configuration"; ["name","timezone","scheduler","logging","mqtt","defaults","jobs"])
 | field("configuration"; "name"; identifier("name"))
@@ -209,18 +238,12 @@ check("configuration"; length == 1; "expected exactly one YAML document") | .[0]
   | field("logging"; "level"; if type == "string" then ascii_downcase else . end
     | enum("logging.level"; ["debug","info","warn","error"])))
 | field("configuration"; "defaults"; object("defaults"; job_fields) | options("defaults"))
-| ({
-    name:"docker-backup",scheduler:{parallel_jobs:false},
-    logging:{retention_days:10,level:"info"},mqtt:{},
-    defaults:{enabled:true,preserve_path:true,run_on_startup:false,exclude:[],pre_commands:[],post_commands:[],copies:[],
-              sync:{delete:false,min_free_space_mb:1024,hardlinks:false,acls:false,xattrs:false},
-              archive:{enabled:false,format:"tar.gz",retention_count:5}}
-  } * .)
-| .timezone //= (if $tz == "" then "UTC" else $tz end)
+| root_defaults
 | . as $root
-| .mqtt |= (mqtt | .topic //= ("/backup/" + $root.name))
+| .mqtt |= mqtt | topic_default
 | .jobs |= (list("jobs"; job($root.defaults)) | check("jobs"; length > 0; "at least one job is required"))
 | ([.jobs[].name] | duplicate("jobs.name")) // .
 | validate_conflicts
 | . + {paths:paths}
 | del(.defaults)
+end

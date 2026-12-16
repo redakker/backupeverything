@@ -9,7 +9,7 @@ setup() {
     CHECKOUT="$TEST_ROOT/checkout with spaces"
     SCOPE="$TEST_ROOT/selected host root"
     mkdir -p -- "$CHECKOUT" "$SCOPE/srv/source" "$SCOPE/backup"
-    cp -- "$REPO/docker-compose.yaml" "$REPO/Dockerfile" "$REPO/.dockerignore" "$CHECKOUT/"
+    cp -- "$REPO/docker-compose.yaml" "$REPO/Dockerfile" "$REPO/backupeverything-config.sh" "$REPO/.dockerignore" "$CHECKOUT/"
     cp -R -- "$REPO/scripts" "$CHECKOUT/"
     printf "BACKUP_HOST_ROOT='%s'\n" "$SCOPE" > "$CHECKOUT/.env"
     printf 'isolated Compose test data\n' > "$SCOPE/srv/source/sample.txt"
@@ -32,7 +32,7 @@ teardown() {
 
 compose() (
     cd -- "$CHECKOUT" || exit 1
-    unset BACKUP_HOST_ROOT
+    unset BACKUP_HOST_ROOT BACKUP_CONFIG_DIR
     docker compose -p "$PROJECT" "$@"
 )
 

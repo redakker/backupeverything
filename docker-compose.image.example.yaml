@@ -13,7 +13,7 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ./config.yaml
+        source: "${BACKUP_CONFIG_DIR:-.}/config.yaml"
         target: /app/config.yaml
         read_only: true
         bind:
@@ -26,6 +26,33 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  configurator:
+    image: "${BACKUP_IMAGE:-ghcr.io/redakker/backupeverything:latest-legacy}"
+    profiles: [tools]
+    entrypoint: ["/usr/local/bin/backup-config"]
+    command: ["--config", "/config/config.yaml"]
+    environment:
+      TERM: ${TERM:-xterm}
+      NO_COLOR:
+      BACKUP_HOST_ROOT: "${BACKUP_HOST_ROOT:-/}"
+    volumes:
+      - type: bind
+        source: "${BACKUP_CONFIG_DIR:-.}"
+        target: /config
+        bind:
+          create_host_path: false
+    network_mode: none
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    healthcheck:
+      disable: true
+    stdin_open: true
+    tty: true
+    restart: "no"
 
 volumes:
   state:

@@ -1,0 +1,1344 @@
+#!/usr/bin/env bash
+# jq filters passed to change use jq variables, never shell expansion.
+# shellcheck disable=SC2016
+# Interactive configuration editor. Only the engine's read-only config and
+# filesystem libraries are loaded. The job runner is never sourced.
+set -uo pipefail
+umask 077
+
+usage() {
+    cat <<'HELP'
+Usage: backup-config [--config FILE] [--no-color] [--help]
+       ./backupeverything-config.sh [--config FILE] [--no-color]
+Edit config.yaml beside the script or /config/config.yaml in the image.
+Use docker compose run --rm configurator for a published deployment.
+Enter keeps a value. :b goes back, :c cancels, :u unsets, :i inherits.
+Exit codes: 0 normal, 1 input/file error, 2 usage, 3 backend, 130/143 signals.
+HELP
+}
+
+init_ui() {
+    cyan='' title='' green='' yellow='' orange='' red='' white='' dim='' reset=
+    if [[ -t 1 && -t 0 && ${TERM:-dumb} != dumb && ! -v NO_COLOR && $color == yes ]]; then
+        cyan=$'\e[36m' title=$'\e[96m' green=$'\e[32m' yellow=$'\e[33m'
+        red=$'\e[31m' white=$'\e[97m' dim=$'\e[2;37m' reset=$'\e[0m'
+        orange=$yellow
+        [[ $TERM == *256color* || ${COLORTERM:-} == truecolor ]] && orange=$'\e[38;5;208m'
+    fi
+    local size=${COLUMNS:-}
+    if [[ ! $size && -t 1 ]]; then
+        size=$(stty size 2>/dev/null) || size=
+        size=${size##* }
+    fi
+    [[ $size =~ ^[1-9][0-9]?$ && $size -le 62 ]] || size=62
+    printf -v rule '%*s' "$size" ''
+    rule=${rule// /-}
+}
+ui_section() { printf '\n%s%s\n%s %s\n%s%s%s\n' "$dim" "$rule" "$title" "$1" "$dim" "$rule" "$reset"; }
+ui_success() { printf '%s[SUCCESS] %s%s\n' "$green" "$*" "$reset"; }
+ui_warning() { printf '%s[WARNING] %s%s\n' "$orange" "$*" "$reset"; }
+ui_info() { printf '%s[INFO] %s%s\n' "$cyan" "$*" "$reset"; }
+ui_error() { printf '%s[ERROR] %s%s\n' "$red" "$*" "$reset" >&2; }
+fail() { ui_error "$1"; exit "${2:-1}"; }
+option() { printf ' %s%3s.%s %s\n' "$white" "$1" "$reset" "$2"; }
+prompt() {
+    printf '%s%s%s ' "$yellow" "$1" "$reset"
+    IFS= read -r answer || { printf '\n'; fail "End of input. Unsaved changes discarded."; }
+    [[ -t 0 && -t 1 ]] || printf '\n'
+}
+confirm() {
+    while :; do
+        prompt "$1 [y/N]"
+        case $answer in
+            y|Y|yes|YES) return 0 ;;
+            ''|n|N|no|NO|:c|:b) ui_info "Cancelled."; return 1 ;;
+            *) ui_error "Enter y or n." ;;
+        esac
+    done
+}
+invalid() { ui_error "Invalid choice. Select a listed option."; }
+
+# Only simple literal deployment settings are read. Do not expand .env,
+# invoke Compose with untrusted project files, or import arbitrary variables.
+setting() {
+    local key=$1 line value='' file=$directory/.env
+    if [[ -v $key ]]; then printf '%s' "${!key}"; return; fi
+    if [[ -e $file || -L $file ]]; then
+        [[ -f $file && ! -L $file && -r $file ]] || return 1
+        while IFS= read -r line || [[ -n $line ]]; do
+            line=${line%$'\r'}
+            [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?$key([[:space:]=:]|$) ]] || continue
+            [[ $line =~ ^[[:space:]]*(export[[:space:]]+)?${key}[[:space:]]*=[[:space:]]*(.*)$ ]] || return 1
+            value=${BASH_REMATCH[2]}
+            if [[ $value =~ ^\"([^\"]*)\"[[:space:]]*(#.*)?$ || $value =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
+                value=${BASH_REMATCH[1]}
+            else
+                value=${value%%[[:space:]]#*}
+                value=${value%"${value##*[![:space:]]}"}
+                [[ $value != *[\"\']* ]] || return 1
+            fi
+            [[ $value != *['$'\\]* && $value != *[[:cntrl:]]* ]] || return 1
+        done < "$file"
+    fi
+    printf '%s' "$value"
+}
+
+delegate() {
+    local image
+    local -a flags=(-i) args=()
+    command -v docker >/dev/null || fail "Install the project's validator, jq, Mike Farah yq v4 and Supercronic, or use Docker." 3
+    if docker compose version >/dev/null 2>&1; then ui_info "Compose available. You can also run docker compose run --rm configurator."; fi
+    image=$(setting BACKUP_IMAGE) || fail "Export a literal BACKUP_IMAGE to resolve .env." 3
+    image=${image:-ghcr.io/redakker/backupeverything:latest-legacy}
+    [[ $image =~ ^[a-zA-Z0-9][a-zA-Z0-9._/@:-]*$ ]] || fail "Invalid BACKUP_IMAGE. Export a trusted image reference." 3
+    [[ $directory != / && $directory != *,* && $directory != *\"* ]] ||
+        fail "Use a dedicated Docker configuration directory without commas or quotes." 3
+    if ! docker image inspect "$image" >/dev/null 2>&1; then
+        confirm "Cannot find $image locally. Pull this image?" || exit 3
+        docker pull "$image" || fail "Check Docker daemon access and the configured image." 3
+    fi
+    [[ -t 0 && -t 1 ]] && flags+=(-t)
+    [[ $color == no ]] && args+=(--no-color)
+    ui_info "Starting the editor in $image."
+    exec docker run --rm "${flags[@]}" --network none --no-healthcheck --user "$(id -u):$(id -g)" \
+        -e "TERM=${TERM:-xterm}" -e NO_COLOR -e "BACKUP_HOST_ROOT=$tree" \
+        --mount "type=bind,src=$directory,dst=/config" \
+        --entrypoint /usr/local/bin/backup-config "$image" --config "/config/${file##*/}" "${args[@]}"
+}
+
+local_tools() {
+    local tool
+    for tool in jq yq supercronic flock findmnt sha256sum mktemp stat realpath cmp cp ln mv unlink; do
+        command -v "$tool" >/dev/null || return 1
+    done
+    [[ $(yq --version 2>/dev/null) == *mikefarah/yq*'version v4.'* &&
+       -r $LIB/config.jq && -r $LIB/config.sh && -r $LIB/filesystem.sh && -r $LIB/../backup.sh &&
+       -f /usr/share/zoneinfo/UTC ]] || return 1
+    yq -N -p=json -o=yaml -P '.' <<< '{"jobs":[]}' >/dev/null 2>&1 || return 1
+    inspect draft <<< '{"jobs":[]}' 2>/dev/null | jq -e '.defaults.sync and .jobs==[]' >/dev/null
+}
+
+backend_setup() {
+    local installed
+    tree=$(setting BACKUP_HOST_ROOT) || tree='?'
+    tree=${tree:-/}
+    [[ $tree == /* && $tree != *[[:cntrl:]]* ]] || tree='?'
+    if [[ $container == yes ]]; then
+        LIB=/app/scripts/lib
+        backend='Docker / modern'
+        [[ ! -f /etc/rocky-release ]] || backend='Docker / legacy'
+        local_tools || fail "Image lacks compatible tools. Update the selected backupeverything image." 3
+        ui_info "Host filesystem checks are unavailable in this isolated configurator container."
+        ui_info "Validation checks configuration structure and path relationships."
+    else
+        LIB=$home/scripts/lib
+        if ! local_tools; then
+            installed=$(type -P backup) && installed=$(realpath -e -- "$installed") && LIB=${installed%/*}/lib
+            local_tools || delegate
+        fi
+        backend=Native
+        if [[ ! -v HOST_ROOT && $tree != '?' ]]; then HOST_ROOT=${tree%/}; fi
+        HOST_ROOT=${HOST_ROOT-}
+    fi
+    # shellcheck source=scripts/lib/config.sh
+    source "$LIB/config.sh" || exit 3
+    # shellcheck source=scripts/lib/filesystem.sh
+    source "$LIB/filesystem.sh" || exit 3
+    if [[ $tree == '?' ]]; then
+        ui_info "Cannot resolve BACKUP_HOST_ROOT. Host filesystem hints are disabled."
+    elif [[ $tree != / ]]; then
+        ui_info "Compose maps /data to ${tree%/}/data. Native paths use HOST_ROOT."
+    fi
+}
+
+# The inspect operations are for form hints only. Full validation always
+# decodes the rendered candidate again through load_config.
+inspect() { jq -ces --arg tz "${TZ:-}" --arg inspect "$1" -f "$LIB/config.jq"; }
+cleanup_candidate() {
+    if [[ -n $stage ]]; then
+        rm -f -- "$stage/candidate" "$stage/previous"
+        rmdir -- "$stage"
+        stage=
+    fi
+}
+cleanup() {
+    cleanup_candidate
+    if [[ -n $work ]]; then
+        rm -f -- "$work"/{original,generated,removed,errors,check}
+        rmdir -- "$work"
+    fi
+}
+fingerprint() {
+    local attr digest
+    [[ ! -L $file && $(realpath -e -- "$directory") == "$directory" ]] || return 1
+    if [[ ! -e $file ]]; then printf absent; return; fi
+    [[ -f $file && -r $file ]] || return 1
+    attr=$(stat -c '%d:%i:%h:%u:%g:%a:%y:%z' -- "$file") &&
+        digest=$(sha256sum < "$file") && printf '%s %s' "$attr" "$digest"
+}
+check_original() {
+    local now
+    if ! now=$(fingerprint) || [[ $now != "$baseline" ]]; then
+        ui_error "Configuration changed externally or became unsafe. Exit and reopen to reload before editing."
+        return 1
+    fi
+}
+diagnostics() {
+    local line
+    while IFS= read -r line; do
+        case $line in
+            *'yaml: line '*)
+                if [[ $line =~ yaml:\ line\ ([0-9]+) ]]; then ui_error "Check YAML near line ${BASH_REMATCH[1]}."; fi
+                continue ;;
+            *'unknown field'*) line="${line%%: unknown field*}: unknown field" ;;
+            *'duplicate YAML key:'*|*'invalid YAML'*|*'invalid cron expression'*|*'overlaps'*|*'timezone:'*|*'jq: error (at '*|CONFIG_INVALID:*) ;;
+            *) continue ;;
+        esac
+        line=${line#*): }
+        line=${line//"$work/original"/"$file"}
+        ui_error "${line//[[:cntrl:]]/?}"
+    done < "$work/errors"
+}
+validate_file() (
+    # TZ and the runtime globals are scoped to this validation. Placement
+    # protects the final config path, even when validating a temporary file.
+    CONFIG_INPUT=$file
+    configure_runtime && load_config "$1" && check_runtime_placement || exit 1
+    printf '%s\n' "$CONFIG"
+)
+load_document() {
+    baseline=$(fingerprint) || fail "Expected a readable regular file without symbolic links."
+    if [[ $baseline == absent ]]; then
+        original='{"jobs":[]}'
+        validation='New draft'
+        ui_info "New configuration. Choose 6 then a to create the first backup job."
+    else
+        cat -- "$file" > "$work/original" && check_original || exit 1
+        if ! effective=$(validate_file "$work/original" 2>"$work/errors"); then
+            diagnostics
+            fail "Invalid configuration. Correct the YAML or restore a known good backup before reopening."
+        fi
+        yq -N -o=json -I=0 '[... | select(kind == "alias" or anchor != "" or
+            (tag != "!!map" and tag != "!!seq" and tag != "!!str" and tag != "!!bool" and tag != "!!int" and tag != "!!float")) | path]' \
+            -- "$work/original" | jq -e 'length==0' >/dev/null ||
+            fail "Unsupported YAML tags, anchors or aliases. Expand them before editing."
+        original=$(decode_config "$work/original") || exit 1
+        validation=Valid
+        ui_info "Loaded $file"
+    fi
+    draft=$original
+}
+
+same_document() {
+    decode_config "$1" | jq -es --slurpfile expected <(printf '%s\n' "$draft") '. == $expected' >/dev/null
+}
+render() {
+    regenerated=no
+    yq -p=json -o=yaml -P '.' <<< "$draft" > "$work/generated" || return 1
+    if [[ $baseline != absent ]]; then
+        # Delete obsolete nodes before merging over the originals. Never
+        # trust array merges or YAML styles to preserve the value types.
+        jq -c --slurpfile next <(printf '%s\n' "$draft") '
+            [paths as $p | select(try ($next[0]|getpath($p)==null) catch true) | $p]
+            | sort_by(length) | reduce .[] as $p ([];
+                if any(.[]; . as $q | $p[:($q|length)]==$q) then . else .+[$p] end)
+            | sort | reverse' <<< "$original" > "$work/removed" || return 1
+        if yq ea -N 'select(fi==2) as $drop | select(fi==1) as $new |
+              select(fi==0) | delpaths($drop) | . *d $new' \
+            -- "$work/original" "$work/generated" "$work/removed" > "$1" 2>/dev/null &&
+            same_document "$1" 2>/dev/null; then return 0; fi
+        regenerated=yes
+    fi
+    cat "$work/generated" > "$1" && same_document "$1"
+}
+
+validate_draft() {
+    local target=${1:-$work/check}
+    if ! render "$target"; then
+        ui_error "Cannot encode draft safely. Check disk space and YAML value types."
+        return 1
+    fi
+    if ! effective=$(validate_file "$target" 2>"$work/errors"); then
+        validation=Failed
+        diagnostics
+        ui_error "Configuration validation failed. Fix the draft and retry."
+        return 1
+    fi
+    validation=Valid
+    if (( $# )); then
+        ui_info "Draft validated. Nothing has been saved yet."
+    else
+        ui_success "Configuration validation passed."
+    fi
+    ui_info "Validation does not establish mount identity, data availability, capacity, SSH or MQTT connectivity."
+    if [[ $container == no && $tree != '?' ]]; then
+        local path role
+        while IFS=$'\t' read -r role path; do
+            path_hint "$path" "$role"
+        done < <(jq -r '.paths[] | select(.path|startswith("/")) |
+            [(if .write then "directory" else "path" end),.path] | join("\t")' <<< "$effective")
+    fi
+}
+
+
+# All paths below are constructed from schema keys and bounded list indices,
+# never from names or user-supplied jq expressions.
+path_filter='($key | split(".") | map(tonumber? // .)) as $p | '
+at() { jq -c --arg key "$1" "$path_filter"'getpath($p)' <<< "${2:-$draft}"; }
+value() { jq -r --arg key "$1" "$path_filter"'getpath($p) | if .==null then "" else . end' <<< "$view"; }
+refresh() {
+    view=$(inspect draft <<< "$draft") || fail "Could not compute inherited settings." 3
+}
+change() {
+    local next
+    next=$(jq -ce "$@" <<< "$draft") || fail "Could not update the draft."
+    if [[ $next != "$draft" ]]; then
+        draft=$next
+        validation=Outdated
+        refresh
+    fi
+}
+# Feed values over descriptors so long hooks never appear in process listings.
+put() { change --arg key "$1" --slurpfile v <(printf '%s' "$2") "$path_filter"'setpath($p;$v[0])'; }
+put_string() { change --arg key "$1" --rawfile v <(printf '%s' "$2") "$path_filter"'setpath($p;$v)'; }
+unset_field() {
+    [[ $(at "$1") != null ]] || return 0
+    change --arg key "$1" "$path_filter"'delpaths([$p]) |
+      reduce range(($p|length)-1;0;-1) as $n (.;
+        if getpath($p[:$n]) == {} and ($p[$n-1]|type)=="string" then delpaths([$p[:$n]]) else . end)'
+}
+
+# A nested editor commits on Back and rolls back on Cancel. No mutations
+# escape a cancelled job, even when a nested list was already accepted.
+transaction() {
+    local prior=$draft status_before=$validation
+    if ! "$@"; then
+        draft=$prior validation=$status_before
+        refresh
+        ui_info "Changes in this section discarded."
+        return 1
+    fi
+    if [[ $draft == "$prior" ]] ||
+        jq -e --slurpfile before <(printf '%s\n' "$prior") '.==$before[0]' <<< "$draft" >/dev/null; then
+        draft=$prior
+        validation=$status_before
+        ui_info "Existing settings retained."
+    else
+        if [[ $draft != "$original" ]] && jq -e --slurpfile before <(printf '%s\n' "$original") \
+                '.==$before[0]' <<< "$draft" >/dev/null; then
+            draft=$original
+        fi
+        ui_success "Draft updated. Save from the main menu to apply changes."
+    fi
+}
+
+show_values() {
+    # Render a whole menu in one pass so large jobs remain responsive.
+    local path label val source
+    while IFS=$'\t' read -r path val source; do
+        [[ -n $path ]] || continue
+        case $path in
+            *.min_free_space_mb) label='Free space reserve' ;;
+            *.archive.enabled) label='Archive enabled' ;;
+            *.sync.delete) label='Mirror deletion' ;;
+            *.tls.enabled) label='TLS enabled' ;;
+            *.sentinel.path) label='Sentinel path' ;;
+            *.sentinel.value) label='Expected marker' ;;
+            *.enabled) label='Enabled' ;;
+            *) label=${path##*.}; label=${label//_/ } ;;
+        esac
+        [[ $path != *.min_free_space_mb || ! $val =~ ^[0-9]+$ ]] || val+=' MiB'
+        printf '   %-18s %s%s%s %s[%s]%s\n' "$label" "$white" "$val" "$reset" "$dim" "$source" "$reset"
+    done < <(jq -r --slurpfile raw <(printf '%s\n' "$draft") '
+        . as $v | $ARGS.positional[] as $key |
+        ($key|split(".")|map(tonumber? // .)) as $p |
+        ($v|getpath($p)) as $val |
+        [$key,
+         (if $val==null then (if $p[-1]=="force" then "false" else "unset" end)
+          elif ($val|type)=="array" then "\($val|length) entries"
+          elif $p[-1]=="command" or $p[-1]=="value" then "<hidden>"
+          else $val|tostring end),
+         (if (try ($raw[0]|getpath($p)) catch null)!=null then
+            if $p[0]=="jobs" then "job override" elif $p[0]=="defaults" then "global default" else "configured" end
+          elif $p[0]=="jobs" and ($p[3]|type)!="number" and
+               ($raw[0]|getpath(["defaults"]+$p[2:]))!=null then "global default"
+          else "built-in default" end)] | @tsv' --args "$@" <<< "$view")
+}
+
+changes() {
+    local mark path description shade
+    ui_section "CONFIGURATION CHANGES"
+    if [[ $draft == "$original" ]]; then ui_info "No changes."; return; fi
+    while IFS=$'\t' read -r mark path description; do
+        case $mark in +) shade=$green ;; -) shade=$red ;; *) shade=$orange ;; esac
+        printf ' %s%s %s%s  %s\n' "$shade" "$mark" "$path" "$reset" "$description"
+    done < <(jq -r --slurpfile before <(printf '%s\n' "$original") '
+      def report($a;$b;$p):
+        if $a==$b then empty
+        elif (($a|type)=="object" and ($b|type)=="object") or
+             (($p|length)!=2 or $p[0]!="jobs") and
+             (($a==null and ($b|type)=="object") or ($b==null and ($a|type)=="object")) then
+          ((($a//{})|keys)+(($b//{})|keys)|unique[]) as $k | report($a[$k];$b[$k];$p+[$k])
+        elif $p==["jobs"] then
+          ([$a[].name]+[$b[].name]|unique[]) as $n |
+          report(first($a[]|select(.name==$n))//null;first($b[]|select(.name==$n))//null;["jobs",$n])
+        elif ($a|type)=="array" and ($b|type)=="array" then
+          range(0; [($a|length),($b|length)]|max) as $i | report($a[$i];$b[$i];$p+[$i])
+        else
+          [(if $a==null then "+" elif $b==null then "-" else "~" end),
+           ($p|map(tostring)|join(".")),
+           (if any($p[]; .=="pre_commands" or .=="post_commands" or .=="sentinel" or .=="mqtt")
+             then "<hidden>"
+            elif $p[0]=="jobs" and ($p|length)==2 then
+              (if $a==null then "New backup job" else "Removed backup job" end)
+            elif (($a|type)=="object" or ($b|type)=="object") then "entry"
+            else "\($a|tojson) -> \($b|tojson)" end)] | @tsv
+        end;
+        report($before[0];.;[]),
+        (if ([$before[0].jobs[].name] as $a | [.jobs[].name] as $b |
+              ($a|sort)==($b|sort) and $a!=$b) then "~\tjobs\torder changed" else empty end)' <<< "$draft")
+}
+
+safety_summary() {
+    local names
+    names=$(jq -r '[.jobs[] | select(.sync.delete) | .name] | join(", ")' <<< "$effective")
+    [[ -z $names ]] || ui_warning "Mirror deletion for $names. Review --dry-run before running."
+    if jq -e '.mqtt.enabled and (.mqtt.tls.enabled|not)' <<< "$effective" >/dev/null; then
+        ui_warning "Plaintext MQTT can expose credentials and reports."
+    fi
+    if jq -e '.jobs[] | .. | objects | select(.required_mount and (.sentinel|not))' <<< "$effective" >/dev/null; then
+        ui_warning "Docker will reject a required mount without a matching sentinel at run time."
+    fi
+    if [[ $(at defaults) != "$(at defaults "$original")" ]]; then
+        names=$(jq -r --slurpfile old <(printf '%s\n' "$original") '
+          . as $d | [.jobs[] | . as $j |
+          select(any($old[0].jobs[]; .name==$j.name)) |
+          select((($old[0].defaults // {}) * $j) != (($d.defaults // {}) * $j)) | .name] | join(", ")' <<< "$draft")
+        [[ -z $names ]] || ui_warning "Changed defaults affect jobs including $names. Review inherited settings."
+    fi
+    if [[ $regenerated == yes ]]; then ui_warning "Full YAML regeneration required. Comments and formatting may be lost."
+    elif [[ $baseline != absent ]]; then ui_info "Formatting and comment placement may change. The backup retains the original bytes."; fi
+}
+
+# A directory descriptor is shared by bind mounts even as config.yaml
+# changes inode. No lock file or stale PID needs to be managed.
+commit_file() {
+    local candidate=$stage/candidate previous=$stage/previous stamp suffix='' i=0 owner mode saved
+    flock -n 9 || { save_error="Cannot lock the configuration directory. Another editor may be saving."; return 1; }
+    check_original || return 1
+    backup_path=
+    if [[ $baseline != absent ]]; then
+        owner=$(stat -c '%u:%g' -- "$file") && mode=$(stat -c '%a' -- "$file") || return 1
+        [[ $(stat -c %h -- "$file") == 1 && -w $file && $mode =~ ^[0-7]{1,3}$ ]] ||
+            { save_error="Use a writable regular configuration without hard links or special mode bits."; return 1; }
+        cp --attributes-only --preserve=mode,ownership -- "$file" "$candidate" &&
+            cp --preserve=mode,ownership -- "$file" "$previous" &&
+            cmp -s -- "$file" "$previous" || return 1
+        [[ $(stat -c '%u:%g:%a' -- "$previous") == "$owner:$mode" ]] || return 1
+        stamp=$(date +%Y%m%d-%H%M%S) || return 1
+        while [[ -e $file.bak.$stamp$suffix || -L $file.bak.$stamp$suffix ]]; do
+            ((++i))
+            suffix=.$i
+        done
+        backup_path=$file.bak.$stamp$suffix
+        ln -T -- "$previous" "$backup_path" ||
+            { save_error="Could not create the configuration backup."; return 1; }
+    else
+        mode=600
+        owner=$(stat -c '%u:%g' -- "$candidate") || return 1
+        if [[ $EUID == 0 && $container == yes ]]; then
+            owner=$(stat -c '%u:%g' -- "$directory") && chown -- "$owner" "$candidate" || return 1
+        fi
+    fi
+    [[ -f $candidate && ! -L $candidate && $(stat -c '%u:%g:%a' -- "$candidate") == "$owner:$mode" &&
+       $(sha256sum < "$candidate") == "$validated_hash" ]] || return 1
+    check_original || return 1
+    if [[ $baseline == absent ]]; then
+        # Link without replacement closes the create-if-absent race.
+        ln -T -- "$candidate" "$file" && unlink "$candidate" || return 1
+    else
+        mv -fT -- "$candidate" "$file" || return 1
+    fi
+    if ! saved=$(fingerprint) || [[ $(sha256sum < "$file") != "$validated_hash" ]] ||
+        ! cat -- "$file" > "$work/original" || [[ $(fingerprint) != "$saved" ]]; then
+        fail "Replacement completed but verification failed. Inspect $file and ${backup_path:-the new file} before using it."
+    fi
+    baseline=$saved original=$draft
+}
+
+apply_help() {
+    ui_success "Configuration saved to $file"
+    [[ -z $backup_path ]] || ui_info "Previous configuration saved to $backup_path"
+    [[ $container == no ]] || ui_info "These are container paths in the mounted host directory."
+    ui_info "The backup service was left unchanged."
+    ui_warning "Recreation can run enabled run_on_startup jobs."
+    ui_info "On the host, recreate the service to pick up the replacement file bind."
+    printf '  docker compose up -d --force-recreate backup\n  docker compose ps backup\n  docker compose logs --tail=80 backup\n'
+    [[ $container == yes ]] || ui_info "Native installations use the file on the next CLI run. Restart a native scheduler through its supervisor."
+}
+save_attempt() {
+    local validated_hash backup_path
+    verify_private_stage || return 1
+    validate_draft "$stage/candidate" || { save_error="Check the draft and the validation messages above."; return 1; }
+    validated_hash=$(sha256sum < "$stage/candidate") || return 1
+    changes
+    safety_summary
+    confirm "Save this configuration to $file?" || { save_error=; return 1; }
+    commit_file 9<"$directory" || return 1
+    save_error=
+    apply_help
+}
+
+# Some Windows-backed mounts ignore the creation mode even with umask 077.
+# Verify empty staging objects before writing any configuration content.
+verify_private_stage() {
+    local mode
+    mode=$(stat -c %a -- "$stage") || return 1
+    # A setgid parent can propagate its group bit to the private directory.
+    if [[ $mode != 700 && $mode != 2700 ]]; then
+        save_error="Temporary directory mode is 0$mode. Private access (0700) is required."
+        return 1
+    fi
+    (set -C; : > "$stage/candidate") || return 1
+    mode=$(stat -c %a -- "$stage/candidate") || return 1
+    if [[ $mode != 600 ]]; then
+        save_error="Temporary file mode is 0$mode. Private access (0600) is required."
+        return 1
+    fi
+}
+
+save() {
+    local result
+    if [[ $original == "$draft" && $baseline != absent ]]; then ui_info "Configuration unchanged."; return; fi
+    save_error="Check directory access, file ownership, permissions and filesystem support."
+    if [[ $container == yes ]]; then
+        local mount
+        mount=$(findmnt -rn -T "$directory" -o TARGET) || mount=
+        case $mount in
+            ''|/|/tmp|/dev|/dev/*|/sys|/sys/*|/proc|/proc/*)
+                save_error="Mount the host configuration directory before saving."
+                return 1 ;;
+        esac
+    fi
+    check_original || return 1
+    stage=$(mktemp -d -- "$directory/.backup-config.XXXXXXXX") ||
+        { save_error="Cannot create a private candidate. Check directory permissions or --user."; return 1; }
+    save_attempt
+    result=$?
+    cleanup_candidate
+    return "$result"
+}
+
+
+# Form controls. Exit status 1 cancels, 2 goes back one wizard step.
+number_ok() { [[ $1 =~ ^[0-9]{1,10}$ ]] && (( 10#$1 >= $2 && 10#$1 <= $3 )); }
+ask_number() {
+    while :; do
+        prompt "$1 ($2-$3)"
+        case $answer in :b) return 2 ;; :c) return 1 ;; esac
+        if number_ok "$answer" "$2" "$3"; then answer=$((10#$answer)); return 0; fi
+        ui_error "Enter an integer from $2 to $3."
+    done
+}
+path_hint() {
+    local mapped
+    [[ $container == no && $tree != '?' ]] || return 0
+    mapped=$(host_path "$1")
+    if ! path_without_links "$mapped"; then ui_warning "Symbolic link in path $mapped."
+    elif [[ ! -e $mapped ]]; then ui_warning "$mapped does not currently exist. The editor will not create it."
+    elif [[ $2 == directory && ( ! -d $mapped || ! -w $mapped || ! -x $mapped ) ]]; then
+        ui_warning "$mapped must be a writable directory at run time."
+    elif [[ $2 == mount ]] && ! findmnt -rn --mountpoint "$mapped" >/dev/null; then
+        ui_warning "$mapped is not currently a local mount point."
+    elif [[ ! -r $mapped ]]; then ui_warning "Cannot read $mapped."
+    fi
+}
+read_multiline() {
+    local block='' join=
+    ui_info "Finish with :end on a line by itself. Use ::end for literal :end, :c to cancel."
+    ui_info "Include a blank last line to keep a final newline."
+    while :; do
+        prompt '>'
+        case $answer in
+            :end) answer=$block; return 0 ;;
+            :c) return 1 ;;
+            ::*) answer=${answer#:} ;;
+        esac
+        block+=$join$answer
+        join=$'\n'
+    done
+}
+
+# answer is data, never shell syntax. Even command text goes through --arg.
+field() {
+    local key=$1 label=$2 kind=$3 required=${4:-no} min max old system_zone='' note=
+    old=$(at "$key")
+    case $kind in
+        bool) note=' (y/n)' ;;
+        number:*) min=${kind#*:}; max=${min#*:}; min=${min%:*}; note=" ($min-$max)" ;;
+        level) note=' (1 Debug, 2 Info, 3 Warn, 4 Error)' ;;
+        format) note=' (1 tar.gz)' ;;
+        timezone)
+            ui_info "Schedules, logs, timestamps and MQTT reports share this zone."
+            option 1 'UTC'; option 2 'Europe/Budapest'; option 3 'Custom IANA zone'
+            if [[ $container == no ]]; then
+                system_zone=$(realpath -e /etc/localtime 2>/dev/null) || system_zone=
+                system_zone=${system_zone#/usr/share/zoneinfo/}
+                if valid_timezone "$system_zone"; then option 4 "System ($system_zone)"; else system_zone=; fi
+            else ui_info "The container timezone may differ from the host."; fi ;;
+        command) note=' (:m for multiline input)' ;;
+    esac
+    if [[ $old != null && $kind != command && $kind != marker ]]; then
+        printf '%s Current %s%s\n' "$dim" "$old" "$reset"
+    fi
+    while :; do
+        prompt "$label$note >"
+        case $answer in
+            :b) ui_info "Back. Value retained."; return 2 ;;
+            :c) ui_info "Edit cancelled."; return 1 ;;
+            '')
+                if [[ $required == yes && $old == null ]]; then ui_error "$label is required."; continue; fi
+                ui_info "Existing value retained."; return 0 ;;
+            :i|:u)
+                if [[ $required == yes ]]; then ui_error "Cannot unset $label."; continue; fi
+                if [[ $key == *.sync.delete && $old == false && $(value defaults.sync.delete) == true ]]; then
+                    confirm_delete || return 1
+                fi
+                unset_field "$key"
+                ui_info "$label now uses the inherited or built-in setting."; return 0 ;;
+            ::*) answer=${answer#:} ;;
+            :m) if [[ $kind == command ]]; then read_multiline || return 1; fi ;;
+        esac
+        if [[ $kind != command && $answer == *[[:cntrl:]]* || -z $answer ]]; then
+            ui_error "Enter a nonempty value without control characters."; continue
+        fi
+        case $kind in
+            bool)
+                case $answer in
+                    y|Y|yes|true|1) answer=true ;;
+                    n|N|no|false|0) answer=false ;;
+                    *) ui_error "Enter y or n."; continue ;;
+                esac
+                if [[ $key == *.sync.delete && $answer == true ]]; then confirm_delete || return 1; fi
+                put "$key" "$answer" ;;
+            number:*)
+                number_ok "$answer" "$min" "$max" || { ui_error "Enter an integer from $min to $max."; continue; }
+                put "$key" "$((10#$answer))" ;;
+            *)
+                case $kind in
+                    identifier|job)
+                        [[ $answer =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$ ]] ||
+                            { ui_error "Use 1-63 ASCII letters, digits, _ or -, starting with a letter or digit."; continue; }
+                        if [[ $kind == job ]] && jq -e --arg n "$answer" --arg k "$key" '
+                            .jobs|to_entries|any(.value.name==$n and "jobs.\(.key).name"!=$k)' <<< "$draft" >/dev/null; then
+                            ui_error "Job name already exists."; continue
+                        fi ;;
+                    env) [[ $answer =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { ui_error "Enter an environment variable name."; continue; } ;;
+                    host) [[ $answer =~ ^[A-Za-z0-9_:][A-Za-z0-9_.:-]*$ ]] || { ui_error "Invalid broker host."; continue; } ;;
+                    topic) [[ $answer != *[+#]* && $answer != */ ]] || { ui_error "No wildcards or trailing slash."; continue; } ;;
+                    directory|path|mount|secret)
+                        if [[ $answer != /* || /$answer/ == */./* || /$answer/ == */../* ||
+                            ( $kind != mount && -z ${answer//\//} ) ]]; then
+                            ui_error "Use an absolute path without . or .. segments. Data paths cannot be /."; continue
+                        fi
+                        [[ $kind == secret ]] || path_hint "$answer" "$kind" ;;
+                    remote)
+                        [[ $answer != /* ]] || { ui_error "Use user@host:/absolute/path."; continue; } ;;
+                    level)
+                        case ${answer,,} in
+                            1|debug) answer=debug ;; 2|info) answer=info ;; 3|warn) answer=warn ;; 4|error) answer=error ;;
+                            *) invalid; continue ;;
+                        esac ;;
+                    format) [[ $answer == 1 || $answer == tar.gz ]] || { invalid; continue; }; answer=tar.gz ;;
+                    timezone)
+                        case $answer in
+                            1) answer=UTC ;; 2) answer=Europe/Budapest ;; 3) prompt "IANA timezone >"; case $answer in :c|:b) return 1 ;; esac ;;
+                            4) answer=$system_zone ;;
+                        esac
+                        valid_timezone "$answer" || { ui_error "Unknown IANA timezone."; continue; } ;;
+                esac
+                put_string "$key" "$answer" ;;
+        esac
+        if [[ $old == "$(at "$key")" ]]; then ui_info "Existing value retained."
+        else ui_success "$label updated in the draft."; fi
+        return 0
+    done
+}
+confirm_delete() {
+    ui_warning "Files removed from a source may also be deleted from its mirror subtree."
+    ui_warning "Review --dry-run before running this job."
+    confirm "Enable mirror deletion?"
+}
+
+# A descriptor holds the relative key, label, control and optional help.
+# Shared forms use the same controls for global defaults and job overrides.
+form() {
+    local heading=$1 prefix=$2 row key label kind hint n required
+    shift 2
+    local -a rows=("$@") keys=()
+    for row; do keys+=("${prefix:+$prefix.}${row%%|*}"); done
+    while :; do
+        ui_section "$heading"
+        show_values "${keys[@]}"
+        n=0
+        for row; do
+            IFS='|' read -r key label kind hint <<< "$row"
+            option "$((++n))" "$label"
+        done
+        option 0 'Back'
+        prompt 'Select (:c cancels section) >'
+        case $answer in
+            :b|0) return 0 ;; :c) return 1 ;;
+        esac
+        number_ok "$answer" 1 "$n" || { invalid; continue; }
+        n=$((10#$answer-1))
+        IFS='|' read -r key label kind hint <<< "${rows[n]}"
+        [[ -z $hint ]] || ui_info "$hint"
+        key=${keys[n]}
+        case $kind in
+            protection) transaction mount_editor "$prefix" ;;
+            auth) transaction authentication ;;
+            enable_mqtt) transaction enable_mqtt ;;
+            *) required=no
+               [[ $kind == *! ]] && required=yes
+               field "$key" "$label" "${kind%!}" "$required" ;;
+        esac
+    done
+}
+
+schedule_text() {
+    local cron=$1 minute hour day month week rest
+    local -a days=(Sunday Monday Tuesday Wednesday Thursday Friday Saturday)
+    read -r minute hour day month week rest <<< "$cron"
+    if [[ $month == '*' && -z $rest ]]; then
+        if [[ $hour == '*' && $day == '*' && $week == '*' ]]; then
+            case $minute in
+                '*') printf 'Every minute'; return ;;
+                '*/5'|'*/15'|'*/30') printf 'Every %s minutes' "${minute#*/}"; return ;;
+            esac
+            if [[ $minute =~ ^[0-9]{1,2}$ ]]; then printf 'Hourly at :%02d' "$((10#$minute))"; return; fi
+        elif [[ $minute =~ ^[0-9]{1,2}$ && $hour =~ ^[0-9]{1,2}$ ]]; then
+            if [[ $day == '*' && $week == '*' ]]; then printf 'Daily'
+            elif [[ $day == '*' && $week =~ ^[0-6]$ ]]; then printf '%s' "${days[week]}"
+            elif [[ $day =~ ^[0-9]{1,2}$ && $week == '*' ]]; then printf 'Monthly on day %s' "$day"
+            else printf 'Custom cron'; return; fi
+            printf ' at %02d:%02d' "$((10#$hour))" "$((10#$minute))"; return
+        elif [[ $minute =~ ^[0-9]{1,2}$ && $hour =~ ^\*/[0-9]+$ && $day == '*' && $week == '*' ]]; then
+            printf 'Every %s hours from midnight at :%02d' "${hour#*/}" "$((10#$minute))"; return
+        fi
+    fi
+    printf 'Custom cron'
+}
+schedule_editor() {
+    local key=$1 cron minute hour day week kind current normalized rc
+    current=$(value "$key")
+    while :; do
+        ui_section "Schedule / $(value timezone)"
+        [[ -z $current ]] || ui_info "$(schedule_text "$current")  ($current)"
+        option 1 'Every minute'; option 2 'Every 5 minutes'; option 3 'Every 15 minutes'
+        option 4 'Every 30 minutes'; option 5 'Every hour'; option 6 'Every N hours'
+        option 7 'Daily'; option 8 'Weekly'; option 9 'Monthly'; option 10 'Custom cron'
+        prompt "Schedule type >"
+        kind=$answer day='*' week='*' hour='*'
+        case $kind in
+            :b) return 2 ;; :c) return 1 ;;
+            '') if [[ -n $current ]]; then ui_info "Schedule retained."; return 0; fi; invalid; continue ;;
+            1) minute='*' ;; 2) minute='*/5' ;; 3) minute='*/15' ;; 4) minute='*/30' ;;
+            5|6)
+                if [[ $kind == 6 ]]; then
+                    ui_info "Hour steps restart at midnight. The last gap can be shorter."
+                    ask_number "Hour step" 1 23 || return $?
+                    hour="*/$answer"
+                fi
+                ask_number "Minute" 0 59 || return $?
+                minute=$answer ;;
+            7|8|9)
+                if [[ $kind == 8 ]]; then
+                    ask_number "Day (0 Sunday, 1 Monday ... 6 Saturday)" 0 6 || return $?
+                    week=$answer
+                elif [[ $kind == 9 ]]; then
+                    ui_info "Shorter months without this date are skipped."
+                    ask_number "Day of month" 1 31 || return $?
+                    day=$answer
+                fi
+                prompt "Time (HH:MM) >"
+                case $answer in :c) return 1 ;; :b) continue ;; esac
+                [[ $answer =~ ^([01][0-9]|2[0-3]):([0-5][0-9])$ ]] ||
+                    { ui_error "Use a 24-hour time such as 03:00."; continue; }
+                hour=$((10#${BASH_REMATCH[1]})) minute=$((10#${BASH_REMATCH[2]})) ;;
+            10) prompt "Five cron fields >"; case $answer in :c) return 1 ;; :b) continue ;; esac ;;
+            *) invalid; continue ;;
+        esac
+        if [[ $kind == 10 ]]; then cron=$answer; else cron="$minute $hour $day * $week"; fi
+        normalized=$(jq -n --arg s "$cron" '$s' | inspect schedule 2>/dev/null | jq -er .)
+        rc=$?
+        if (( rc )) || ! valid_schedule "$normalized"; then ui_error "Invalid cron expression."; continue; fi
+        put_string "$key" "$normalized"
+        ui_success "Schedule configured in draft. $(schedule_text "$normalized") ($normalized)"
+        return 0
+    done
+}
+
+
+general() {
+    form "General settings" '' 'name|Project name|identifier' 'timezone|Timezone|timezone'
+}
+scheduler() {
+    ui_info "Independent jobs normally wait for each other. Startup and --all stay sequential."
+    ui_warning "Parallel execution can increase disk, CPU and network load."
+    form "Scheduler settings" scheduler 'parallel_jobs|Allow parallel jobs|bool'
+}
+logging() {
+    ui_info "Unset directory (:u) uses the state volume. Zero days disables automatic cleanup."
+    form "Logging settings" logging 'directory|Existing log directory|directory' \
+        'retention_days|Retention days|number:0:36500' 'level|Log level|level'
+}
+enable_mqtt() {
+    field mqtt.enabled 'Enable MQTT' bool || return 1
+    if [[ $(value mqtt.enabled) == true && ! $(value mqtt.host) ]]; then
+        field mqtt.host "Broker host" host yes || return 1
+    fi
+}
+credential() {
+    local which=$1 mode=$2 other=file
+    if [[ $mode == advanced ]]; then
+        prompt "$which source (1 none, 2 environment, 3 secret file, Enter keeps) >"
+        case $answer in
+            1) unset_field "mqtt.${which}_file"; unset_field "mqtt.${which}_env"; return ;;
+            2) mode='env' ;; 3) mode='file' ;; '') return 0 ;; *) return 1 ;;
+        esac
+    fi
+    if [[ $mode == env ]]; then
+        field "mqtt.${which}_env" "$which variable NAME" env || return 1
+    else
+        other='env'
+        field "mqtt.${which}_file" "$which secret file path" secret || return 1
+    fi
+    if [[ -n $(value "mqtt.${which}_$mode") ]]; then unset_field "mqtt.${which}_$other"; fi
+}
+section_valid() {
+    if ! at "$2" | inspect "$1" > /dev/null 2>"$work/errors"; then
+        diagnostics
+        return 1
+    fi
+}
+authentication() {
+    local mode
+    ui_info "Configure the named variables or private files separately in the backup service."
+    ui_warning "Never enter a password here. Enter keeps existing references. :u removes one."
+    while :; do
+        ui_section 'MQTT / Authentication'
+        show_values mqtt.username_env mqtt.username_file mqtt.password_env mqtt.password_file
+        option 1 'No authentication (remove all references)'
+        option 2 'Environment variables'; option 3 'Secret files'; option 4 'Advanced per credential'
+        option 0 'Back'
+        prompt 'Authentication >'
+        case $answer in
+            :c) return 1 ;; 0|:b) return 0 ;;
+            1) change 'del(.mqtt.username_file,.mqtt.password_file,.mqtt.username_env,.mqtt.password_env)'
+               ui_success "Authentication references removed from draft."; continue ;;
+            2) mode='env' ;; 3) mode='file' ;; 4) mode=advanced ;;
+            *) invalid; continue ;;
+        esac
+        credential username "$mode" && credential password "$mode" || return 1
+        if jq -e '.mqtt | (.password_env or .password_file) and (.username_env or .username_file | not)' <<< "$draft" >/dev/null; then
+            ui_error "A password requires a username. Select a username or cancel."
+        fi
+    done
+}
+mqtt_editor() {
+    ui_warning "Without TLS, reports and credentials travel in plaintext. No connection is made here."
+    ui_info "Unset the port for automatic selection. Disabling MQTT keeps broker settings."
+    while :; do
+        form 'MQTT settings' mqtt 'enabled|Enable MQTT|enable_mqtt' 'host|Broker host|host' \
+            'port|Port|number:1:65535|Automatic port is 1883 or 8883 with TLS. Port 8883 requires TLS.' \
+            'topic|Topic prefix|topic' 'retain|Retain reports|bool' 'qos|QoS|number:0:2' \
+            'timeout_seconds|Timeout in seconds|number:1:60' 'attempts|Attempts|number:1:5' \
+            'tls.enabled|TLS|bool|Remove any custom CA and explicit port 8883 before disabling TLS.' \
+            'tls.ca_file|Custom CA file|secret|Requires TLS. Unset for system certificates.' \
+            'username_env|Authentication|auth' || return 1
+        [[ $(at mqtt) == null ]] && return 0
+        section_valid mqtt mqtt && return 0
+        ui_error "Resolve the MQTT settings or cancel with :c."
+    done
+}
+
+sync_editor() {
+    form 'Synchronization' "$1.sync" \
+        'delete|Delete removed files|bool|Deletion applies only within each source directory subtree.' \
+        'min_free_space_mb|Free space reserve (MiB)|number:0:1000000000|Minimum free space before each operation.' \
+        'hardlinks|Preserve hardlinks|bool|Preserve links within each directory transfer.' \
+        'acls|Preserve ACLs|bool|Copy access rules for named users and groups.' \
+        'xattrs|Preserve extended attributes|bool|Copy filesystem metadata such as user.comment.'
+}
+force_control='force|Allow creation|bool|The job may create this missing destination under a writable bind. The editor creates nothing.'
+retention_control='retention_count|Retention count|number:0:100000|Count completed archives. Zero keeps all.'
+reserve_control='min_free_space_mb|Free space reserve (MiB)|number:0:1000000000|Omit to use the job sync reserve.'
+mount_control='required_mount|Mount and sentinel|protection'
+archive_editor() {
+    ui_info 'The mirror tracks current files. Compressed archives preserve earlier versions.'
+    ui_info 'Default directory is <destination>.archives/<job-name>. Zero keeps all completed archives.'
+    ui_warning 'Copies require archives. Clear copies explicitly if turning archives off.'
+    form 'Archive settings' "$1.archive" 'enabled|Create archives|bool' 'directory|Directory|directory' \
+        'format|Archive format|format' "$force_control" "$retention_control" "$reserve_control" "$mount_control" || return 1
+    if [[ $(value "$1.archive.enabled") == false && $(value "$1.copies") != '[]' ]]; then
+        ui_warning 'Copies remain configured. Enable archiving or clear copies before saving.'
+    fi
+}
+edit_sentinel() {
+    local prefix=$1
+    # A sentinel is an atomic pair in the input schema, even under defaults.
+    field "$prefix.sentinel.path" "Sentinel file" path yes &&
+        field "$prefix.sentinel.value" "Expected value" marker yes
+}
+mount_editor() {
+    local prefix=$1
+    ui_warning "A disconnected drive can leave a directory on the system disk. Writes could go to the wrong filesystem."
+    ui_info "Native runs can verify an exact mount alone. Docker requires a matching sentinel on that visible mount."
+    ui_info "Host inspection cannot prove what a running container sees. Create the marker separately."
+    while :; do
+        ui_section "Mount protection / $prefix"
+        show_values "$prefix.required_mount" "$prefix.sentinel.path" "$prefix.sentinel.value"
+        option 1 'Required mount'; option 2 'Sentinel path and expected value'
+        option 3 'Remove sentinel override'; option 0 'Back'
+        prompt "Select >"
+        case $answer in
+            1) field "$prefix.required_mount" "Required mount" mount ;;
+            2) transaction edit_sentinel "$prefix" ;;
+            3) unset_field "$prefix.sentinel"; ui_info "Using inherited sentinel setting." ;;
+            0|:b) return 0 ;; :c) return 1 ;; *) invalid ;;
+        esac
+    done
+}
+
+# List items remain in their short form until the first structured change.
+# Materialize the raw inherited list, never a runtime-normalized version.
+materialize() {
+    local raw=null
+    if [[ $(at "$1") == null ]]; then
+        if [[ $1 == jobs.* ]]; then raw=$(at "defaults.${1##*.}"); fi
+        if [[ $raw == null ]]; then raw='[]'; fi
+        put "$1" "$raw"
+    fi
+}
+short_item() {
+    local key=$1 member=$2 compact=no item
+    item=$(at "$key")
+    if [[ $item == null || $item == \"* ]]; then
+        compact=yes
+        if [[ $item == null ]]; then
+            field "$key" "$member" "$member" yes || return 1
+            if [[ $member == path ]]; then return 0; fi
+        fi
+        change --arg key "$key" --arg m "$member" "$path_filter"'setpath($p;{($m):getpath($p)})'
+    fi
+    if [[ $member == path ]]; then
+        form 'Source details' "$key" 'path|Source file or directory|path!' "$mount_control" || return 1
+    else
+        form 'Hook details' "$key" 'command|Command text|command!' \
+            'timeout_seconds|Timeout in seconds|number:1:86400|Default 300 seconds.' \
+            'continue_on_error|Continue after an error|bool|Default false. A failed post-command still fails the job.' || return 1
+    fi
+    if [[ $compact == yes && $(at "$key" | jq length) == 1 ]]; then put "$key" "$(at "$key.$member")"; fi
+}
+copy_item() {
+    local key=$1 kind
+    local -a controls=()
+    if [[ $(at "$key") == null ]]; then
+        prompt 'Copy type (1 local filesystem, 2 remote SSH) >'
+        case $answer in 1) kind=directory ;; 2) kind=remote ;; :b|:c) return 1 ;; *) invalid; return 1 ;; esac
+        field "$key.name" "Copy name" identifier yes || return 1
+        if [[ $kind == remote ]]; then ui_info 'Enter SSH user, @, host alias, : and path, e.g. backup@backup-server:/srv/backup/app'; fi
+        field "$key.destination" "Copy destination" "$kind" yes || return 1
+    elif [[ $(value "$key.destination") == /* ]]; then kind=directory
+    else kind=remote; fi
+    if [[ $kind == remote ]]; then
+        ui_info "Prepare the remote directory, public key authentication and verified known_hosts separately."
+        ui_info "Strict SSH host-key verification is required. No connection will be made."
+        controls=('connect_timeout_seconds|Connection timeout|number:1:300|Default 10 seconds.' \
+            'transfer_timeout_seconds|Transfer timeout|number:1:86400|Default 3600 seconds.')
+    else
+        controls=("$force_control" "$mount_control")
+    fi
+    while :; do
+        form "Archive copy / $kind" "$key" 'name|Copy name|identifier!' "destination|Destination|$kind!" \
+            "$retention_control" "$reserve_control" "${controls[@]}" || return 1
+        section_valid copy "$key" && return 0
+        ui_error "Fix the copy or cancel with :c."
+    done
+}
+list_item() {
+    local list=$1 key=$1.$2 original_draft=$draft materialized rc
+    materialize "$list"
+    materialized=$draft
+    case $list in
+        *.sources) short_item "$key" path ;;
+        *.exclude) field "$key" "Exclusion pattern" text yes ;;
+        *.copies) copy_item "$key" ;;
+        *_commands) short_item "$key" command ;;
+    esac
+    rc=$?
+    if [[ $materialized == "$draft" && $draft != "$original_draft" ]]; then
+        draft=$original_draft
+        refresh
+    fi
+    return "$rc"
+}
+move_item() {
+    local list=$1 length=$2 from to
+    (( length > 1 )) || { ui_info "At least two entries are needed."; return; }
+    ask_number "Move item" 1 "$length" || return 1
+    from=$((answer-1))
+    ask_number "To position" 1 "$length" || return 1
+    to=$((answer-1))
+    materialize "$list"
+    change --arg key "$list" --argjson a "$from" --argjson b "$to" "$path_filter"'
+        getpath($p) as $list | ($list|del(.[$a])) as $rest |
+        setpath($p;$rest[:$b]+[$list[$a]]+$rest[$b:])'
+    ui_success "Draft order updated."
+}
+list_editor() {
+    local list=$1 length item num
+    case $list in
+        *.exclude) ui_info 'Literal rsync patterns, for example .git/, *.tmp or /cache/***' ;;
+        *.copies) ui_info 'Copies require archive creation. Default retention is 5 completed archives.' ;;
+        *_commands)
+            ui_warning 'Commands run later inside the backup runtime. Use :m for multiline input.'
+            ui_info 'Continuing a failed pre-command gives at best partial status. A failed post-command still fails the job and skips retention.' ;;
+    esac
+    while :; do
+        ui_section "List / $list"
+        show_values "$list"
+        length=0
+        while IFS= read -r item; do
+            option "$((++length))" "$item"
+        done < <(at "$list" "$view" | jq -r --arg k "$list" '.[] |
+            if ($k|endswith("_commands")) then "<command hidden>"
+            elif type=="string" then . elif has("path") then .path else .name+"  "+.destination end')
+        option a 'Add'; option r 'Remove'; option m 'Move'
+        [[ $list == *.sources ]] || option x 'Clear list (explicit [])    :i  Inherit list'
+        option 0 'Back'
+        prompt "Number to edit or action >"
+        case $answer in
+            :c) return 1 ;;
+            0|:b)
+                if [[ $list == *.sources && $length == 0 ]]; then ui_error "Add at least one source or cancel."; continue; fi
+                return 0 ;;
+            a) transaction list_item "$list" "$length" ;;
+            r)
+                (( length )) || { ui_info "List is empty."; continue; }
+                ask_number "Remove item" 1 "$length" || continue
+                num=$((answer-1))
+                materialize "$list"; unset_field "$list.$num"; ui_success "Entry removed from draft." ;;
+            m) move_item "$list" "$length" ;;
+            x|:u|:i)
+                [[ $list != *.sources ]] || { invalid; continue; }
+                if [[ $answer == x ]]; then put "$list" '[]'; ui_success "List cleared in the draft."
+                else unset_field "$list"; ui_info "Using inherited list."; fi ;;
+            *)
+                number_ok "$answer" 1 "$length" || { invalid; continue; }
+                transaction list_item "$list" "$((10#$answer-1))" ;;
+        esac
+    done
+}
+
+
+job_list() {
+    local name enabled cron num=0 shade
+    while IFS=$'\t' read -r name enabled cron; do
+        ((++num))
+        if [[ $enabled == true ]]; then shade=$green enabled=ENABLED; else shade=$dim enabled=DISABLED; fi
+        printf ' %3d. %s  %s%s%s\n      %s  (%s)\n' "$num" "$name" "$shade" "$enabled" "$reset" "$(schedule_text "$cron")" "$cron"
+    done < <(jq -r '.jobs[]|[.name,.enabled,.schedule]|@tsv' <<< "$view")
+}
+summary() {
+    local job=$1 cron
+    cron=$(value "$job.schedule")
+    ui_info "$(schedule_text "$cron") ($cron) in $(value timezone)"
+    show_values "$job.name" "$job.destination" "$job.enabled" "$job.sync.delete" "$job.archive.enabled"
+    at "$job" "$view" | jq -r '
+        (.sources[]|"   Source             "+(if type=="string" then . else .path end)),
+        (if .archive.enabled then "   Archive            "+.archive.directory else empty end),
+        (.copies[]|"   Copy               "+.name+"  "+.destination)'
+}
+redacted() {
+    jq 'walk(if type=="object" then
+          (if has("pre_commands") then .pre_commands |= map("<hidden>") else . end) |
+          (if has("post_commands") then .post_commands |= map("<hidden>") else . end) |
+          (if has("sentinel") then .sentinel.value="<hidden>" else . end)
+        else . end)' | yq -M -P -p=json -o=yaml '.'
+}
+delete_job() {
+    ui_warning "Removing this job leaves existing mirrors, archives and historical data on disk."
+    confirm "Delete $(value "$1.name") from the draft?" || return 1
+    unset_field "$1"
+    ui_success "Job removed from the draft."
+}
+job_editor() {
+    local key=$1 mode=${2:-edit} name
+    while :; do
+        if [[ $key == defaults ]]; then
+            ui_section 'Default job settings'
+            ui_info "Overrides in individual jobs take precedence."
+        else
+            name=$(value "$key.name")
+            ui_section "Backup job / $name"
+            summary "$key"
+            show_values "$key.force"
+        fi
+        if [[ $key == defaults ]]; then show_values "$key.enabled"; fi
+        show_values "$key.preserve_path" "$key.run_on_startup"
+        [[ $key == defaults ]] || option 1 'Name'
+        option 2 'Enabled'
+        if [[ $key != defaults ]]; then
+            option 3 'Schedule'; option 4 'Sources'; option 5 'Mirror destination'
+        fi
+        option 6 'Preserve source paths'; option 7 'Run on startup'; option 8 'Exclusions'
+        option 9 'Synchronization'; option 10 'Archive settings'; option 11 'Additional archive copies'
+        option 12 'Pre-backup commands'; option 13 'Post-backup commands'; option 14 'Mirror mount protection'
+        if [[ $key != defaults ]]; then
+            option 15 'Allow mirror creation (force)'; option 16 'View effective job'
+            [[ $mode == edit ]] && option d 'Delete job'
+        fi
+        option 0 'Back'
+        prompt "Select (:c cancels section) >"
+        if [[ $key == defaults && $answer =~ ^(1|3|4|5|15|16|d)$ ]]; then invalid; continue; fi
+        case $answer in
+            1) ui_warning "Renaming affects selection, archive names and retention matching, MQTT topics and status history. No migration occurs."
+               field "$key.name" "Job name" job yes ;;
+            2) if [[ $mode == clone ]]; then ui_info "Enable the clone after adding it and reviewing its paths."
+               else field "$key.enabled" Enabled bool; fi ;;
+            3) schedule_editor "$key.schedule" ;;
+            4) transaction list_editor "$key.sources" ;;
+            5) field "$key.destination" "Mirror destination" directory yes ;;
+            6) ui_info "Disabled uses basenames only. Old mirror subtrees remain."
+               field "$key.preserve_path" "Preserve paths" bool ;;
+            7) ui_warning "Enabled jobs with this setting run at every service start."
+               field "$key.run_on_startup" "Run on startup" bool ;;
+            8) transaction list_editor "$key.exclude" ;;
+            9) transaction sync_editor "$key" ;;
+            10) transaction archive_editor "$key" ;;
+            11) transaction list_editor "$key.copies" ;;
+            12) transaction list_editor "$key.pre_commands" ;;
+            13) transaction list_editor "$key.post_commands" ;;
+            14) transaction mount_editor "$key" ;;
+            15) ui_info "The backup may create this missing destination under a writable bind. No directory is created here."
+                field "$key.force" "Allow creation" bool ;;
+            16) if validate_draft; then at "$key" "$effective" | redacted; fi ;;
+            d) if [[ $mode == edit ]] && delete_job "$key"; then return 0; fi ;;
+            0|:b) return 0 ;; :c) return 1 ;; *) invalid ;;
+        esac
+    done
+}
+
+wizard_sources() {
+    local key=$1 n
+    n=$(at "$key" | jq 'length')
+    if (( n == 0 )); then
+        field "$key.0" "First source file or directory" path yes || return $?
+        n=1
+    fi
+    while :; do
+        at "$key" | jq -r '.[]|if type=="string" then . else .path end'
+        prompt "Another source path, e to edit, Enter to finish >"
+        case $answer in
+            '') return 0 ;; :b) return 2 ;; :c) return 1 ;;
+            e) transaction list_editor "$key"; n=$(at "$key" | jq 'length') ;;
+            /*)
+                if [[ /$answer/ == */./* || /$answer/ == */../* || -z ${answer//\//} || $answer == *[[:cntrl:]]* ]]; then
+                    ui_error "Use an absolute data path without dot segments."; continue
+                fi
+                path_hint "$answer" path
+                put_string "$key.$n" "$answer"; ((++n)); ui_success "Source added to draft." ;;
+            *) ui_error "Enter an absolute path." ;;
+        esac
+    done
+}
+wizard() {
+    local from=${2:-} step=1 rc key=jobs.$1 mode=new
+    local -a labels=('' 'Job name' Schedule 'Source paths' 'Destination' Review)
+    if [[ -n $from ]]; then
+        mode=clone
+        change --argjson i "$from" '.jobs += [(.jobs[$i] | del(.name,.destination) | .enabled=false)]'
+        ui_warning "Clones start disabled. Give the clone its own mirror and review archive and copy destinations under Advanced."
+    else
+        change '.jobs += [{sources:[]}]'
+    fi
+    while :; do
+        ui_section "CREATE BACKUP JOB / Step $step of 5 - ${labels[step]}"
+        case $step in
+            1) field "$key.name" "Unique job name" job yes ;;
+            2) schedule_editor "$key.schedule" ;;
+            3) wizard_sources "$key.sources" ;;
+            4) ui_info "Use an independent mirror. Advanced option 15 allows creation at run time."
+               field "$key.destination" "Mirror destination" directory yes ;;
+            5)
+                summary "$key"
+                ui_info "Omitted settings inherit defaults. Use a for advanced options."
+                prompt "Add job to draft? (y / a advanced / :b back / n cancel) >"
+                case $answer in
+                    :c|n|N) return 1 ;;
+                    :b) step=4; continue ;;
+                    a) transaction job_editor "$key" "$mode"; continue ;;
+                    y|Y|yes)
+                        if ! validate_draft; then
+                            ui_info "Review advanced options or go back to correct this job."
+                            continue
+                        fi
+                        ui_success "Job '$(value "$key.name")' added to the draft."
+                        return 0 ;;
+                    *) invalid; continue ;;
+                esac ;;
+        esac
+        rc=$?
+        if (( rc == 2 && step > 1 )); then
+            ((--step))
+        elif (( rc != 0 )); then return 1
+        else
+            ui_success "Step $step complete. ${labels[step]} ready."
+            if [[ -n $from && $step == 1 ]]; then step=4; else ((++step)); fi
+        fi
+    done
+}
+manage_jobs() {
+    local length
+    while :; do
+        ui_section 'BACKUP JOBS'
+        job_list
+        length=$(jq '.jobs|length' <<< "$draft")
+        option a 'Add new job'; option c 'Clone existing job'; option m 'Move job'; option 0 'Back'
+        prompt "Job number or action >"
+        case $answer in
+            0|:b) return 0 ;; :c) return 1 ;;
+            a) transaction wizard "$length" ;;
+            c)
+                (( length )) || { ui_info "Add a job first."; continue; }
+                ask_number "Clone job" 1 "$length" && transaction wizard "$length" "$((answer-1))" ;;
+            m) move_item jobs "$length" ;;
+            *)
+                number_ok "$answer" 1 "$length" || { invalid; continue; }
+                transaction job_editor "jobs.$((10#$answer-1))" ;;
+        esac
+    done
+}
+preview() {
+    local i length
+    while :; do
+        ui_section 'Preview configuration and changes'
+        option 1 'Raw draft YAML (includes command text)'
+        option 2 'Changes since opening or saving'
+        option 3 'Effective runtime configuration (redacted)'
+        option 4 'Job summaries'
+        option 0 'Back'
+        prompt "Preview >"
+        case $answer in
+            1) if confirm "Display potentially sensitive raw YAML?"; then
+                   if render "$work/check"; then cat "$work/check"; else ui_error "Cannot render draft safely."; fi
+               fi ;;
+            2) changes ;;
+            3) if validate_draft; then redacted <<< "$effective"; fi ;;
+            4) length=$(jq '.jobs|length' <<< "$draft")
+               for ((i=0;i<length;i++)); do summary "jobs.$i"; done ;;
+            :c|:b|0) return 0 ;; *) invalid ;;
+        esac
+    done
+}
+
+ui_header() {
+    local name total enabled status='No unsaved changes'
+    [[ $draft == "$original" ]] || status='Unsaved changes'
+    IFS=$'\t' read -r name total enabled < <(jq -r '[.name,(.jobs|length),([.jobs[]|select(.enabled)]|length)]|@tsv' <<< "$view")
+    ui_section 'BACKUPEVERYTHING  /  Configuration Editor'
+    printf ' Configuration  %s%s%s\n Project        %s%s%s\n Backend        %s\n' "$white" "$file" "$reset" "$white" "$name" "$reset" "$backend"
+    printf ' Backup jobs    %d configured / %d enabled\n Status         %s\n Validation     %s\n' "$total" "$enabled" "$status" "$validation"
+    ui_section 'MAIN MENU'
+    option 1 'General settings'; option 2 'Scheduler settings'; option 3 'Logging settings'
+    option 4 'MQTT settings'; option 5 'Default job settings'; option 6 'Manage backup jobs'
+    option 7 'Validate configuration'; option 8 'Preview configuration and changes'
+    option 9 'Save configuration'; option 0 'Exit'
+    # Keep the actual outcome visible next to the prompt, even on a short terminal.
+    if [[ -n $save_error ]]; then
+        ui_error "Configuration NOT saved. $save_error"
+        ui_info "Your draft is still open. Choose 8 to review it before exiting."
+    fi
+    if [[ $windows_mount == yes || $save_error == *'Private access'* ]]; then
+        ui_warning "Saving requires Unix permissions. On WSL, use a directory under your Linux home."
+        if [[ $container == yes ]]; then
+            ui_info "For the main Compose files, set BACKUP_CONFIG_DIR on the host before starting the editor."
+        else
+            ui_info "Use --config with a path on a Linux filesystem."
+        fi
+    fi
+    save_error=
+}
+exit_menu() {
+    if [[ $draft == "$original" ]]; then exit 0; fi
+    ui_warning "You have unsaved configuration changes."
+    option 1 'Save and exit'; option 2 'Discard changes and exit'; option 3 'Return to main menu'
+    prompt "Select >"
+    case $answer in
+        1) save && exit 0 ;;
+        2) ui_info "Changes discarded."; exit 0 ;;
+        3|:b|:c) ui_info "Draft retained." ;; *) invalid ;;
+    esac
+}
+main() {
+    local program
+    program=$(realpath -e -- "${BASH_SOURCE[0]}") || exit 3
+    home=${program%/*}
+    container=no color=yes file='' work='' stage='' save_error='' windows_mount=no
+    if [[ $program == /usr/local/bin/backup-config && -f /app/scripts/backup.sh ]]; then container=yes; fi
+    while (( $# )); do
+        case $1 in
+            --config)
+                [[ $# -ge 2 && -z $file && -n $2 && $2 != --* ]] || { usage >&2; exit 2; }
+                file=$2; shift ;;
+            --no-color) color=no ;;
+            --help|-h) usage; exit 0 ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        shift
+    done
+    init_ui
+    if [[ -z $file ]]; then
+        if [[ $container == yes ]]; then file=/config/config.yaml; else file=$home/config.yaml; fi
+    fi
+    [[ $file != *[[:cntrl:]]* && $file != */ ]] || fail "Invalid configuration path."
+    # Check components before lexical normalization can hide a symlink/..
+    # traversal. realpath -m also follows symlinks in existing parents.
+    local resolved
+    resolved=$(realpath -m -- "$file") || exit 1
+    file=$(realpath -ms -- "$file") || exit 1
+    [[ $resolved == "$file" ]] || fail "Configuration paths must not traverse symlinks."
+    directory=${file%/*}
+    directory=${directory:-/}
+    [[ -d $directory && -x $directory && $(realpath -e -- "$directory") == "$directory" && ! -L $file ]] ||
+        fail "Use an existing accessible directory and a configuration path without symlinks."
+    case ${file##*/} in .env|.env.*|*compose*.yaml|*compose*.yml) fail "Select a backup configuration file." ;; esac
+    backend_setup
+    # A read-only early hint on DrvFS. The actual permission check happens on Save.
+    local mount_options
+    mount_options=$(findmnt -rn -T "$directory" -o OPTIONS 2>/dev/null) || mount_options=
+    if [[ $mount_options == *aname=drvfs* && $mount_options != *metadata* ]]; then
+        windows_mount=yes
+    fi
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    work=$(mktemp -d /tmp/backup-config.XXXXXXXX) || fail "A writable /tmp is required."
+    load_document
+    refresh
+    ui_info "Enter keeps a value. 0 returns from a menu. :b back, :c cancel section."
+    ui_info ":u unset, :i inherit. Double a leading colon for a literal token."
+    while :; do
+        ui_header
+        prompt "Select an option >"
+        case $answer in
+            1) transaction general ;; 2) transaction scheduler ;; 3) transaction logging ;;
+            4) transaction mqtt_editor ;; 5) transaction job_editor defaults ;; 6) transaction manage_jobs ;;
+            7) validate_draft ;; 8) preview ;; 9) save ;; 0|:b|:c) exit_menu ;;
+            *) invalid ;;
+        esac
+    done
+}
+main "$@"
