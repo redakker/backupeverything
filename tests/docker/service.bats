@@ -50,6 +50,17 @@ check_mirror() {
         "$IMAGE" /fixture/source/sample.txt "/fixture/backups/$1/srv/data/sample.txt"
 }
 
+@test "a read-only data mount leaves the backup and original statistics intact" {
+    mkdir "$TEST_ROOT/readonly"
+    printf 'unchanged\n' > "$TEST_ROOT/readonly/statistics.json"
+    run docker run --rm "${volumes[@]}" --mount "type=bind,src=$TEST_ROOT/readonly,dst=/data,readonly" \
+        "$IMAGE" backup --job documents
+    [ "$status" -eq 0 ]
+    [[ $output == *'Statistics unavailable'* ]]
+    [ "$(cat "$TEST_ROOT/readonly/statistics.json")" = unchanged ]
+    check_mirror documents
+}
+
 @test "selective mounts support a real schedule, isolated failure, startup, manual CLI and recreation" {
     cat >> "$TEST_ROOT/config.yaml" <<'YAML'
   - name: missing

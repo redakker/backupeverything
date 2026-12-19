@@ -338,6 +338,7 @@ services:
     environment:
       HOST_ROOT: /host
     volumes:
+      - ./data:/data
       - type: bind
         source: "${BACKUP_HOST_ROOT:-/}"
         target: /host
@@ -678,6 +679,22 @@ A program a mentésektől függetlenül, minden éjfélkor takarítja a régi fu
 
 A healthcheck az ütemező folyamatát, az ellenőrzött konfigurációs snapshotot, a crontabot és az állapotkönyvtárakat vizsgálja. A konténer állapotát a `docker compose ps`, a mentések eredményét a `docker compose exec backup backup --list-jobs` paranccsal nézd meg. Egy sikertelen mentés mellett az ütemező továbbra is működhet, és a healthcheck sikeres maradhat.
 
+## Tartós statisztika
+
+A Compose a saját YAML-fájlja mellett létrehozza a `./data` könyvtárat, és írhatóan csatolja a konténerbe a `/data` útvonalon. A hoston csak ez a könyvtár jön létre automatikusan. Minden példánynak adj külön könyvtárat a mentési útvonalakon kívül, és korlátozd a hozzáférést. Ha közvetlenül a Dockert indítod, add meg a `-v "$PWD/data:/data"` kapcsolót. Natív Linuxon, üres `HOST_ROOT` mellett a program a `BACKUP_STATE_DIR/data` könyvtárat használja.
+
+- A `data/statistics.json` feladatonként tárolja az UTC-időbélyegeket, a számlálókat és a legutóbbi futás eredményét. Ehhez MQTT sem kell. A fájlt az ütemező induláskor létrehozza, de egy kézzel indított mentés is létre tudja hozni. A kihagyott futások és a dry-run nem módosítják. A részleges és a megszakadt mentés hibának számít. Átnevezéskor a feladat új számlálókat kap.
+- Az egyidejű írásokat a `data/statistics.lock` hangolja össze. Ha a program nem tudja menteni a statisztikát, ellenőrizd a jogosultságokat és a szabad helyet. A mentés eredménye ettől nem változik. Hibás JSON vagy eltérő séma esetén a régi fájl megmarad `statistics.json.old`, majd `statistics.json.1.old` stb. néven. Ez korábbi verzióra visszaálláskor is így működik. A program ezeket a fájlokat nem alakítja át, és nem törli.
+- A feladatok állapotjelentései, a futást szabályozó lockok és alapbeállításnál a logok továbbra is a named volume-on maradnak. A számlálókat a telepítési könyvtárból nullázhatod.
+
+```bash
+docker compose stop
+rm -f ./data/statistics.json
+docker compose up -d
+```
+
+Induláskor új fájl készül. Ha leállítás után a teljes könyvtárat törlöd, a félretett statisztikákat, a mentési határidőket és a régi retained MQTT-üzenetek törléséhez szükséges topiclistát is elveszíted. Előtte nézd át a [monitorozási útmutatót](README.homeassistant.hu.md).
+
 ## MQTT-monitorozás
 
 Olyan MQTT brokert használj, amelyet a konténer már elér. A következő mezőket a meglévő mentési konfigurációhoz add hozzá.
@@ -718,7 +735,7 @@ Ha a külső meghajtó nem érhető el, de az elsődleges mentés elkészült, a
   "archive_duration_seconds": 81,
   "free_space_bytes": 152471339008,
   "errors": [
-    {"code": "MOUNT_NOT_AVAILABLE", "stage": "copies/external", "message": "Required mount is unavailable"}
+    {"code": "MOUNT_NOT_AVAILABLE", "stage": "copies/external", "message": "MOUNT_NOT_AVAILABLE"}
   ],
   "copies": [{"name": "external", "status": "failed"}]
 }
@@ -734,7 +751,7 @@ A másolatoknál a lehetséges állapotok `success`, `failed` és `retention_fai
 
 Az összesített állapot `running`, amíg bármelyik feladat fut. Ha egyik sem fut, de valamelyik legutóbbi futása meghiúsult, az eredmény `failed`. Ha ilyen nincs, de van részleges futás, akkor `partial`. Az összesítés akkor `success`, ha minden engedélyezett feladat sikeres. A többi esetben `pending`. Ha egy feladathoz még nincs futási rekord, `never_run` állapotban jelenik meg.
 
-A szolgáltatás az állapotot és az utolsó sikeres futás időpontját az állapot számára fenntartott volume-on tárolja. Ha a broker nem volt elérhető, vagy a konténer futása megszakadt, a jelentés régebbi állapotot mutathat. A szolgáltatás rövid életű MQTT-kapcsolatokat nyit. Sem online állapotüzenetet, sem Last Willt nem állít be.
+A szolgáltatás az állapotot és az utolsó sikeres futás időpontját az állapot számára fenntartott volume-on tárolja. Ha a broker nem volt elérhető, vagy a konténer futása megszakadt, a jelentés régebbi állapotot mutathat. A szolgáltatás rövid életű MQTT-kapcsolatokat nyit. Last Willt nem állít be. Az elérhetőséget az opcionális heartbeat alapján ellenőrizheted.
 
 A retained üzeneteket megfelelő jogosultsággal a `mosquitto_sub` paranccsal nézheted meg. A példa a 2.0-s vagy újabb Mosquitto-kliens szokásos konfigurációs helyére tesz egy privát beállítási fájlt.
 
@@ -764,6 +781,10 @@ A feladatok MQTT-jelentéseiben a következő hibakódok szerepelhetnek.
 Az ismételt indítás eseményének kódja `JOB_ALREADY_RUNNING`. Ha már az indulási konfiguráció érvénytelen, a program a `CONFIG_INVALID` kódot a standard hibakimenetre írja, mert ekkor még nincs megbízható MQTT-konfiguráció.
 
 ## Home Assistant
+
+Az automatikus beállítást, a dashboardokat és az értesítéseket a [Discovery útmutatóban](README.homeassistant.hu.md) találod. A szerkesztőben válaszd a **4. MQTT settings** menüpontot. Ha az MQTT már működik, állítsd a `mqtt.monitoring.enabled` értékét `true`-ra. A `mqtt.monitoring.instance_id` legyen egyedi, tartós azonosító. A feladatnevekre vonatkozó szabályokat kövesd. Az ütemező a `backupeverything/v1/<instance_id>` alá küldi az állapotot. A heartbeat gyakoriságát a `mqtt.monitoring.heartbeat_interval` adja meg másodpercben (10–3600, alapérték 60). A `mqtt.homeassistant.enabled: true` beállítással az entitások automatikusan megjelennek a Home Assistantban. A `mqtt.homeassistant.discovery_prefix` alapértéke `homeassistant`. Alapból mindkét funkció ki van kapcsolva. A hibás opcionális beállításokról figyelmeztetést kapsz. A korábbi értesítési topicok megmaradnak, a részletes hibaüzenetek helyén csak a hibakód megy át.
+
+### Kézi beállítás
 
 Kapcsold a Home Assistant MQTT-integrációját ugyanahhoz a brokerhez. A [példában szereplő szenzorokat és automatizálásokat](examples/home-assistant/home-assistant.yaml) a [telepítési példa](examples/home-assistant/README.md) szerint illeszd be. Ha külön fájlban tartod az automatizálásokat, a lista bejegyzéseit abba tedd. A topicokat igazítsd a projekt `mqtt.topic` értékéhez, az entitásazonosítókat pedig a **Developer Tools → States** (Fejlesztői eszközök → Állapotok) nézetben ellenőrizd. [Home Assistant MQTT-beállítás](https://www.home-assistant.io/integrations/mqtt/) · [MQTT-szenzorok](https://www.home-assistant.io/integrations/sensor.mqtt/)
 
@@ -915,7 +936,7 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-Mindkét tesztimage-ben van Bats, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A ShellCheck a modern tesztimage része. A Docker-teszteket Linux hoston futtasd, ahol Bats, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is.
+Mindkét tesztimage-ben van Bats, valamint loopback címen elérhető MQTT- és SSH-szolgáltatás. A ShellCheck a modern tesztimage része. A Docker-teszteket Linux hoston futtasd, ahol Bats, jq, Docker és Docker Compose is rendelkezésre áll. A tesztcsomag ideiglenes hostoldali útvonalakon és named volume-okon ellenőrzi a Compose első indítását, a hiányzó mountok kezelését és a konténer újralétrehozását. Van benne valódi, percre ütemezett mentés is.
 
 Futtasd le ugyanezeket a teszteket a Docker Engine 19.03-as hoston is. Így a tényleges kernellel, seccomp profillal és Compose-verzióval ellenőrizheted a működést, a Docker socketet használó hook pedig az API-verzió egyeztetését is próbára teszi. A tesztek elkülönített mintaadatokkal dolgoznak.
 

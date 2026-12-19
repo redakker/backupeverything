@@ -27,6 +27,13 @@
 - Retained MQTT job topics report the latest real run. Duplicate skips are non-retained events. A startup configuration failure is emitted on stderr because a trusted MQTT destination may be unavailable.
 - Shell hooks and remote server commands are administered dependencies. Exact application consistency and the effect of administrative mount changes during transfer remain outside the engine's control.
 
+## Monitoring lifecycle
+
+- The final local report feeds a best-effort statistics transaction. The writer takes the statistics lock inside the reporting lock, with a five-second acquisition limit. It never acquires an execution lock. It validates the replacement before a same-directory rename. Reads are lock-free snapshots. Report and statistics commits are independent, so interruption between them can leave a gap. The service never replays every report into a new statistics file.
+- A configured scheduler starts one worker under a separate runtime lock and forwards shutdown to Supercronic before stopping that worker. The scheduler PID file always identifies Supercronic. Jobs signal changes via one coalescing marker. They never wait for the worker. The original notification publisher keeps its existing ordered, bounded delivery path.
+- Monitoring reads the validated snapshot. Forecasts use a bounded, inert Supercronic invocation only when the cached next time expires. A persisted obligation records the first unsatisfied start. The worker compares that obligation to the most recent full success. A changed schedule or timezone resets the obligation. See the [protocol and entity reference](README.homeassistant.md).
+- One worker owns the deadline and topic registry files. Before publishing a changed retained topic set, it records the union of previous and intended topics. Only successful reconciliation drops obsolete entries. Cleanup filters all topics by type and the current instance namespace. The live heartbeat is never retained.
+
 ## Configuration editor
 
 - `backupeverything-config.sh` is installed as `backup-config` in the shared runtime. The optional Compose service overrides the scheduler entrypoint and health check, mounts only the configuration directory and uses a private temporary filesystem. A standalone launcher can hand the whole session to a single offline container. Local validation uses the installed engine libraries or the checkout.

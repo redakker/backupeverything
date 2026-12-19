@@ -40,6 +40,8 @@ SH
     wait "$TEST_JOB" || rc=$?
     TEST_JOB=
     [ "$rc" -eq 143 ]
+    jq -e '.jobs.documents | .last_exit_code==143 and .last_status=="interrupted" and .total_executions==2' \
+        "$BACKUP_STATE_DIR/data/statistics.json"
     [ "$(read_state '.errors[0].code')" = JOB_INTERRUPTED ]
     [ "$(read_state '.last_success_at')" = "$last" ]
     run "${BACKUP[@]}" --job documents
@@ -87,6 +89,7 @@ SH
     wait "$TEST_JOB"
     TEST_JOB=
     [ "$(read_state '.status')" = success ]
+    jq -e '.instance.successful_executions==2' "$BACKUP_STATE_DIR/data/statistics.json"
 }
 
 @test "MQTT publishes authenticated retained job and combined status payloads" {

@@ -1,5 +1,7 @@
 # Home Assistant monitoring
 
+This example enables [MQTT Discovery](../../README.homeassistant.md) for `homelab`. Use the [native dashboards and alerts](../homeassistant/) directly. The older manual configuration below is an alternative. Disable Discovery before using that file to avoid duplicate entities. Configure TLS before sending credentials across an untrusted network.
+
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
 The service backs up `source` daily at 03:00 and publishes its job and aggregate status to the existing MQTT broker. It keeps one current mirror. Prepare the local backup and log mount directories before startup.

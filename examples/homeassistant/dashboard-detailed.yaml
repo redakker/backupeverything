@@ -1,0 +1,73 @@
+title: BackupEverything
+views:
+  - title: Homelab
+    path: homelab
+    icon: mdi:server
+    cards:
+      - type: glance
+        title: Homelab · Backup health
+        columns: 4
+        state_color: true
+        entities:
+          - {entity: binary_sensor.be_homelab_online, name: Online}
+          - {entity: sensor.be_homelab_health, name: Health}
+          - {entity: sensor.be_homelab_total_jobs, name: Jobs}
+          - {entity: sensor.be_homelab_running_jobs, name: Running}
+          - {entity: sensor.be_homelab_successful_jobs, name: Successful}
+          - {entity: sensor.be_homelab_failed_jobs, name: Failed}
+          - {entity: sensor.be_homelab_overdue_jobs, name: Overdue}
+          - {entity: sensor.be_homelab_disabled_jobs, name: Disabled}
+      - type: entities
+        title: Backup window
+        entities:
+          - {entity: sensor.be_homelab_last_execution, name: Last completion}
+          - {entity: sensor.be_homelab_next_execution, name: Next start}
+      - type: conditional
+        conditions:
+          - condition: state
+            entity: sensor.be_homelab_health
+            state: critical
+        card:
+          type: markdown
+          content: |
+            ## ⚠ Backup needs attention
+            Check the last result, overdue jobs and destination mounts.
+      - type: entities
+        title: Documents · Daily mirror
+        state_color: true
+        entities:
+          - {entity: sensor.be_homelab_job_documents_status, name: Current state}
+          - {entity: binary_sensor.be_homelab_job_documents_overdue, name: Overdue}
+          - {entity: sensor.be_homelab_job_documents_last_successful_execution, name: Last success}
+          - {entity: sensor.be_homelab_job_documents_next_execution, name: Next start}
+          - {entity: sensor.be_homelab_job_documents_last_duration_seconds, name: Duration}
+          - {entity: sensor.be_homelab_job_documents_last_transferred_bytes, name: Transferred}
+          - {entity: sensor.be_homelab_job_documents_last_backup_size_bytes, name: Archive size}
+          - {entity: sensor.be_homelab_job_documents_last_error, name: Last error}
+      - type: vertical-stack
+        cards:
+          - type: gauge
+            name: Mirror filesystem · Used
+            entity: sensor.be_homelab_storage_documents_mirror_usage_percent
+            min: 0
+            max: 100
+            needle: true
+            severity: {green: 0, yellow: 75, red: 90}
+          - type: entities
+            state_color: true
+            entities:
+              - {entity: binary_sensor.be_homelab_storage_documents_mirror_available, name: Destination}
+              - {entity: binary_sensor.be_homelab_storage_documents_mirror_low_space, name: Below reserve}
+              - {entity: sensor.be_homelab_storage_documents_mirror_capacity_bytes, name: Capacity}
+              - {entity: sensor.be_homelab_storage_documents_mirror_free_bytes, name: Free}
+      - type: history-graph
+        title: Job activity · Past week
+        hours_to_show: 168
+        entities:
+          - {entity: sensor.be_homelab_job_documents_status, name: Documents}
+          - {entity: sensor.be_homelab_job_documents_last_duration_seconds, name: Duration}
+      - type: history-graph
+        title: Storage trend · Past week
+        hours_to_show: 168
+        entities:
+          - {entity: sensor.be_homelab_storage_documents_mirror_free_bytes, name: Mirror free space}

@@ -327,6 +327,7 @@ services:
     environment:
       HOST_ROOT: /host
     volumes:
+      - ./data:/data
       - type: bind
         source: "${BACKUP_HOST_ROOT:-/}"
         target: /host
@@ -631,6 +632,22 @@ Each run writes a private `<job>_<run-id>.log` in `BACKUP_STATE_DIR/logs` by def
 
 The healthcheck verifies the scheduler process, its configuration snapshot and crontab, and state directories. Use `docker compose ps` to see container health and `docker compose exec backup backup --list-jobs` to see backup outcomes. An initialized scheduler remains healthy when a job fails.
 
+## Persistent statistics
+
+Compose creates `./data` beside the Compose file and mounts it at `/data`. This small writable bind is the only automatically created host directory. Keep it private, outside backup paths and separate for each instance. For a direct Docker deployment add `-v "$PWD/data:/data"`. Native Linux runs with an empty `HOST_ROOT` use `BACKUP_STATE_DIR/data`.
+
+- `data/statistics.json` holds UTC timestamps, execution counts and the last result per configured job, even with MQTT off. The scheduler initializes it on startup. A real CLI run can also initialize it. Skips and previews leave it alone. Partial and interrupted runs count as failures. Renaming a job starts new counters.
+- `data/statistics.lock` serializes updates. If persistence fails, check permissions and space. The backup result still stands. Invalid JSON or an incompatible schema, including after rollback, is preserved as `statistics.json.old`, then `statistics.json.1.old`, etc. No migration or automatic archive removal takes place.
+- The named state volume still holds job reports, execution locks and default logs. To reset counters, run the following from the deployment directory.
+
+```bash
+docker compose stop
+rm -f ./data/statistics.json
+docker compose up -d
+```
+
+Startup recreates the file. Removing the whole directory while stopped also loses archived statistics, schedule deadlines and the registry used to clear obsolete retained MQTT topics. See the [monitoring guide](README.homeassistant.md) before removing it.
+
 ## MQTT monitoring
 
 Use a broker already reachable from the container. An example configuration fragment follows. Add these keys to a complete backup configuration.
@@ -671,7 +688,7 @@ A partial run with an unavailable external drive produces a job payload like thi
   "archive_duration_seconds": 81,
   "free_space_bytes": 152471339008,
   "errors": [
-    {"code": "MOUNT_NOT_AVAILABLE", "stage": "copies/external", "message": "Required mount is unavailable"}
+    {"code": "MOUNT_NOT_AVAILABLE", "stage": "copies/external", "message": "MOUNT_NOT_AVAILABLE"}
   ],
   "copies": [{"name": "external", "status": "failed"}]
 }
@@ -679,7 +696,7 @@ A partial run with an unavailable external drive produces a job payload like thi
 
 The status values are `running` after locks and logging initialize, `success` after every required operation succeeds, `partial` after a successful primary backup with a continued pre-command, copy or retention error, and `failed` when a required operation fails. `skipped` reports a duplicate attempt on its event topic and leaves the retained job status intact. Explicitly invoking a disabled job produces a CLI skip. Copy entries report `success`, `failed`, or `retention_failed`. Missing metrics use JSON null. Free space measures the primary filesystem at preflight. Archive duration measures archive preparation and verification. Only complete success advances `last_success_at`.
 
-The aggregate is `running` if any job is running, otherwise `failed` if any latest run failed, `partial` if any was partial, and `success` if all enabled jobs have succeeded. Other service states are `pending`. Jobs with no record appear as `never_run`. Status and the last successful timestamp are persisted in the state volume. Reports reflect job outcomes and can be stale if the broker was offline or the container was interrupted. The publisher opens short-lived sessions and supplies no online or Last Will topic.
+The aggregate is `running` if any job is running, otherwise `failed` if any latest run failed, `partial` if any was partial, and `success` if all enabled jobs have succeeded. Other service states are `pending`. Jobs with no record appear as `never_run`. Status and the last successful timestamp are persisted in the state volume. Reports reflect job outcomes and can be stale if the broker was offline or the container was interrupted. The original reports use short-lived sessions without Last Will. Use the optional heartbeat for availability.
 
 Inspect retained messages using `mosquitto_sub` from an authorized client. This example uses a private Mosquitto client options file at the normal configuration location for clients v2.0 and up.
 
@@ -700,6 +717,10 @@ rmdir -- "$client_dir"
 For a plaintext test broker, use port 1883 and omit the CA option. Publish failures use bounded retries and appear as warnings; backup data operations and state updates continue. Error codes in job payloads are `SOURCE_NOT_FOUND`, `SOURCE_NOT_MOUNTED`, `DESTINATION_NOT_WRITABLE`, `DESTINATION_NOT_MOUNTED`, `MOUNT_NOT_AVAILABLE`, `INSUFFICIENT_SPACE`, `PRE_COMMAND_FAILED`, `POST_COMMAND_FAILED`, `COMMAND_TIMEOUT`, `RSYNC_FAILED`, `ARCHIVE_FAILED`, `ARCHIVE_VERIFICATION_FAILED`, `COPY_FAILED`, `REMOTE_UNREACHABLE`, `RETENTION_FAILED`, `JOB_INTERRUPTED`, and `INTERNAL_ERROR`. Duplicate events use `JOB_ALREADY_RUNNING`. Invalid startup configuration returns `CONFIG_INVALID` on stderr before a trusted broker configuration exists.
 
 ## Home Assistant
+
+For automatic setup use the [Discovery guide, dashboards and alerts](README.homeassistant.md). In the editor choose **4 → MQTT settings**. With a working MQTT configuration, set `mqtt.monitoring.enabled: true` and give `mqtt.monitoring.instance_id` a unique, stable job-style identifier. The scheduler publishes read-only snapshots under `backupeverything/v1/<instance_id>` and a live heartbeat every `mqtt.monitoring.heartbeat_interval` seconds (10–3600, default 60). Set `mqtt.homeassistant.enabled: true` to register entities under `mqtt.homeassistant.discovery_prefix` (default `homeassistant`). Both features default to off. Invalid optional settings produce warnings. The original notification topics remain available with error codes in place of detailed messages.
+
+### Manual alternative
 
 Connect Home Assistant's MQTT integration to the same broker, then merge the [sensor and automation example](examples/home-assistant/home-assistant.yaml) as described in the [deployment example](examples/home-assistant/README.md). If your current config includes an automation file, append the automation list entries there. Match topics to the project's `mqtt.topic` and check entity IDs in **Developer Tools → States**. [Home Assistant MQTT setup](https://www.home-assistant.io/integrations/mqtt/) · [MQTT sensor configuration](https://www.home-assistant.io/integrations/sensor.mqtt/)
 
@@ -849,7 +870,7 @@ docker run --rm docker-backup:test
 bats --print-output-on-failure tests/docker
 ```
 
-Both test images contain Bats and loopback MQTT and SSH services. The modern test image also contains ShellCheck. The Docker suite runs from a Linux host with Bats, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run.
+Both test images contain Bats and loopback MQTT and SSH services. The modern test image also contains ShellCheck. The Docker suite runs from a Linux host with Bats, jq, Docker, and Compose. It uses generated host paths and temporary named state volumes to exercise fresh Compose startup, missing binds, recreation, and a real minute-scheduled run.
 
 Run the same tests on the Docker Engine 19.03 host to verify its kernel, seccomp profile, Compose version, and Docker API negotiation with the socket hook. These tests use isolated fixtures.
 

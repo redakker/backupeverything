@@ -12,6 +12,7 @@ services:
       TZ: ${TZ:-UTC}
       HOST_ROOT: /host
     volumes:
+      - ./data:/data
       - type: bind
         source: /srv/backupeverything/remote-backup/source
         target: /host/srv/backupeverything/remote-backup/source

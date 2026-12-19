@@ -1,0 +1,24 @@
+title: BackupEverything
+views:
+  - title: Summary
+    path: summary
+    icon: mdi:backup-restore
+    cards:
+      - type: glance
+        title: Homelab · Backup health
+        columns: 4
+        state_color: true
+        entities:
+          - {entity: binary_sensor.be_homelab_online, name: Online}
+          - {entity: sensor.be_homelab_health, name: Health}
+          - {entity: sensor.be_homelab_total_jobs, name: Jobs}
+          - {entity: sensor.be_homelab_running_jobs, name: Running}
+          - {entity: sensor.be_homelab_successful_jobs, name: Successful}
+          - {entity: sensor.be_homelab_failed_jobs, name: Failed}
+          - {entity: sensor.be_homelab_overdue_jobs, name: Overdue}
+          - {entity: sensor.be_homelab_disabled_jobs, name: Disabled}
+      - type: entities
+        title: Backup window
+        entities:
+          - {entity: sensor.be_homelab_last_execution, name: Last completion}
+          - {entity: sensor.be_homelab_next_execution, name: Next start}

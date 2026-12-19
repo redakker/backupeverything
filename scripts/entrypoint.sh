@@ -17,6 +17,8 @@ source "$LIB/filesystem.sh"
 source "$LIB/config.sh"
 # shellcheck source=lib/report.sh
 source "$LIB/report.sh"
+# shellcheck source=lib/monitor.sh
+source "$LIB/monitor.sh"
 
 shell_quote() {
     local escaped=${1//\'/\'\\\'\'}
@@ -36,6 +38,8 @@ generate_crontab() {
     printf '0 0 * * * exec bash %s --scheduled --cleanup-logs\n' "$program"
 }
 
+# Invoked by the signal handlers until the scheduler starts.
+# shellcheck disable=SC2317
 startup_signal() {
     local code=$1
     trap '' TERM INT
@@ -43,7 +47,25 @@ startup_signal() {
         kill -TERM "$startup_pid" 2>/dev/null || :
         wait "$startup_pid" 2>/dev/null || :
     fi
+    stop_monitor
     exit "$code"
+}
+
+stop_monitor() {
+    if [[ -n $monitor_pid ]]; then
+        touch "$RUN_DIR/monitor.stop" || :
+        kill -TERM "$monitor_pid" 2>/dev/null || :
+        wait "$monitor_pid" 2>/dev/null || :
+    fi
+}
+
+shutdown_service() {
+    trap '' TERM INT
+    kill -TERM "$scheduler_pid" 2>/dev/null || :
+    wait "$scheduler_pid"
+    local rc=$?
+    stop_monitor
+    exit "$rc"
 }
 
 configure_runtime || exit 2
@@ -64,17 +86,24 @@ printf '%s\n' "$CONFIG" > "$RUN_DIR/config.json" &&
     printf '%s\n' "$CONFIG_INPUT" > "$RUN_DIR/config.source" &&
     generate_crontab > "$RUN_DIR/crontab" && supercronic -test "$RUN_DIR/crontab" || exit 2
 
-enabled=$(jq -r '.jobs[] | select(.enabled) | .name' <<< "$CONFIG") || exit 2
-if [[ -n $enabled ]]; then
-    while IFS= read -r name; do recover_stale "$name" || log WARN "Could not reconcile state for $name"; done <<< "$enabled"
-fi
+save_statistics || :
+configured=$(jq -r '.jobs[].name' <<< "$CONFIG") || exit 2
+while IFS= read -r name; do recover_stale "$name" || log WARN "Could not reconcile state for $name"; done <<< "$configured"
 if [[ $(jq -r '.mqtt.enabled' <<< "$CONFIG") == true ]] && initial=$(global_report); then
     mqtt_publish status "$initial" || :
 fi
 startup=$(jq -r '.jobs[] | select(.enabled and .run_on_startup) | .name' <<< "$CONFIG") || exit 2
-startup_pid=
+startup_pid='' monitor_pid=''
 trap 'startup_signal 143' TERM
 trap 'startup_signal 130' INT
+instance=$(jq -r '.mqtt.monitoring.instance_id // empty' <<< "$CONFIG")
+monitoring=$(jq -r '.mqtt.monitoring.enabled' <<< "$CONFIG")
+if [[ -n $instance && $(jq -r '.mqtt.enabled' <<< "$CONFIG") == true ]] &&
+   [[ $monitoring == true || ( -n $DATA_DIR && -f $DATA_DIR/topics-$instance.json ) ]]; then
+    rm -f -- "$RUN_DIR/monitor.stop" || :
+    monitor_loop "$instance" "$monitoring" </dev/null 4>&- &
+    monitor_pid=$!
+fi
 if [[ -n $startup ]]; then
     while IFS= read -r name; do
         bash "$SCRIPT_DIR/backup.sh" --scheduled --job "$name" </dev/null 4>&- &
@@ -83,6 +112,16 @@ if [[ -n $startup ]]; then
         startup_pid=
     done <<< "$startup"
 fi
-printf '%s\n' "$$" > "$RUN_DIR/scheduler.pid" || exit 2
 log INFO "Starting Supercronic (timezone $TZ)"
-exec supercronic -overlapping -split-logs "$RUN_DIR/crontab"
+if [[ -z $monitor_pid ]]; then
+    printf '%s\n' "$$" > "$RUN_DIR/scheduler.pid" || exit 2
+    exec supercronic -overlapping -split-logs "$RUN_DIR/crontab"
+fi
+supercronic -overlapping -split-logs "$RUN_DIR/crontab" &
+scheduler_pid=$!
+trap shutdown_service TERM INT
+printf '%s\n' "$scheduler_pid" > "$RUN_DIR/scheduler.pid" || shutdown_service
+wait "$scheduler_pid"
+result=$?
+stop_monitor
+exit "$result"

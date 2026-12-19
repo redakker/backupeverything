@@ -8,6 +8,8 @@ mqtt:
   username_env: BACKUP_MQTT_USERNAME
   password_env: BACKUP_MQTT_PASSWORD
   qos: 1
+  monitoring: {enabled: true, instance_id: homelab, heartbeat_interval: 60}
+  homeassistant: {enabled: true, discovery_prefix: homeassistant}
 jobs:
   - name: documents
     schedule: "0 3 * * *"

@@ -856,7 +856,12 @@ mqtt_editor() {
             'timeout_seconds|Timeout in seconds|number:1:60' 'attempts|Attempts|number:1:5' \
             'tls.enabled|TLS|bool|Remove any custom CA and explicit port 8883 before disabling TLS.' \
             'tls.ca_file|Custom CA file|secret|Requires TLS. Unset for system certificates.' \
-            'username_env|Authentication|auth' || return 1
+            'username_env|Authentication|auth' \
+            'monitoring.enabled|Read-only monitoring|bool|Requires MQTT and a unique instance ID.' \
+            'monitoring.instance_id|Stable instance ID|identifier' \
+            'monitoring.heartbeat_interval|Heartbeat in seconds|number:10:3600' \
+            'homeassistant.enabled|Home Assistant Discovery|bool|Requires monitoring.' \
+            'homeassistant.discovery_prefix|Discovery prefix|identifier' || return 1
         [[ $(at mqtt) == null ]] && return 0
         section_valid mqtt mqtt && return 0
         ui_error "Resolve the MQTT settings or cancel with :c."

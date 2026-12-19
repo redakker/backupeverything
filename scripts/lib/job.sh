@@ -19,6 +19,7 @@ job_exit() {
 
 interrupt_job() {
     local rc=$1
+    INTERRUPT_CODE=$rc
     trap '' TERM INT
     if [[ -n ${CHILD_PID:-} ]]; then
         # A managed session also contains subprocess groups created by timeout.
@@ -39,7 +40,10 @@ report_final() {
     REPORT_OPEN=false
     if ! payload=$(make_report "$status") || ! persist_status "$JOB_NAME" "$payload"; then
         record_error INTERNAL_ERROR state 'could not persist final job status'
-        if payload=$(make_report failed); then mqtt_publish "jobs/$JOB_NAME" "$payload" || :; fi
+        if payload=$(make_report failed); then
+            save_statistics "$payload" || :
+            mqtt_publish "jobs/$JOB_NAME" "$payload" || :
+        fi
         return 1
     fi
 }
@@ -212,6 +216,7 @@ run_job() {
     fi
     BACKUP_LOG_FILE='' LOG_FAILED=false TEMP_FILE='' CHILD_PID='' REPORT_OPEN=false
     ARCHIVE_BYTES=null ARCHIVE_SECONDS=null PRIMARY_FREE=null
+    TRANSFER_BYTES=null TRANSFER_FILES=null INTERRUPT_CODE=null
     [[ $mode == preview ]] && { preview_job; return $?; }
 
     initialize_state || return 2

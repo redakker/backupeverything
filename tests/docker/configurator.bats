@@ -73,9 +73,11 @@ teardown() {
     settings="$BATS_TEST_TMPDIR/Linux settings"
     mkdir -m 700 "$settings"
     printf 'BACKUP_CONFIG_DIR=%s\n' "$settings" >> "$deploy/.env"
-    run compose_editor config backup
+    run compose_editor config --format json backup
     [ "$status" -eq 0 ]
-    [[ $output == *"source: $settings/config.yaml"* ]]
+    jq -e --arg config "$settings/config.yaml" --arg data "$deploy/data" '.services.backup.volumes |
+        any(.[]; .source==$config and .target=="/app/config.yaml") and
+        any(.[]; .source==$data and .target=="/data")' <<< "$output"
     run compose_editor run --rm -T configurator <<< "$create"
     [ "$status" -eq 0 ]
     [[ $output == *'[SUCCESS] Configuration saved to /config/config.yaml'*'No unsaved changes'* ]]

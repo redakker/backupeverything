@@ -161,6 +161,8 @@ YAML
     yq -i '.jobs[0].pre_commands = [{"command":"sleep 30","timeout_seconds":1,"continue_on_error":true}]' "$BACKUP_CONFIG"
     run "${BACKUP[@]}" --job documents
     [ "$status" -eq 3 ]
+    jq -e '.jobs.documents | .last_exit_code==3 and .last_status=="partial" and .failed_executions==1' \
+        "$BACKUP_STATE_DIR/data/statistics.json"
     [ "$(read_state '.errors[0].code')" = COMMAND_TIMEOUT ]
     [ -f "$TEST_ROOT/out/mirror$TEST_ROOT/src/documents/note.txt" ]
     yq -i '.jobs[0].pre_commands = [] | .jobs[0].post_commands = ["exit 42"]' "$BACKUP_CONFIG"

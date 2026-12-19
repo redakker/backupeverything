@@ -148,13 +148,42 @@ def job($defaults):
   | derive_archive
   | if .archive.enabled then .archive |= mount_rules($f + ".archive"; .directory) else . end;
 
+def monitoring_defaults: {enabled:false,heartbeat_interval:60};
+def discovery_defaults: {enabled:false,discovery_prefix:"homeassistant"};
 def mqtt_defaults:
-  ({enabled:false,retain:true,qos:1,timeout_seconds:5,attempts:2,tls:{enabled:false}} * .)
+  ({enabled:false,retain:true,qos:1,timeout_seconds:5,attempts:2,tls:{enabled:false},
+    monitoring:monitoring_defaults,homeassistant:discovery_defaults} * .)
   | .port //= (if .tls.enabled then 8883 else 1883 end);
+
+def monitoring:
+  .monitoring |= (object("mqtt.monitoring"; ["enabled","heartbeat_interval","instance_id"])
+    | .enabled |= boolean("mqtt.monitoring.enabled")
+    | .heartbeat_interval |= integer("mqtt.monitoring.heartbeat_interval";10;3600)
+    | field("";"instance_id";identifier("mqtt.monitoring.instance_id")))
+  | check("mqtt.monitoring"; (.monitoring.enabled|not) or (.enabled and .monitoring.instance_id!=null);
+      "requires mqtt.enabled and a stable instance_id")
+  | check("mqtt.monitoring"; (.monitoring.enabled|not) or .topic!=("backupeverything/v1/"+.monitoring.instance_id);
+      "choose a separate mqtt.topic for notifications");
+def discovery:
+  .homeassistant |= (object("mqtt.homeassistant"; ["enabled","discovery_prefix"])
+    | .enabled |= boolean("mqtt.homeassistant.enabled")
+    | .discovery_prefix |= identifier("mqtt.homeassistant.discovery_prefix"))
+  | check("mqtt.homeassistant"; (.homeassistant.enabled|not) or .monitoring.enabled;
+      "requires mqtt.monitoring.enabled");
+def optional_consumers:
+  . as $raw
+  # Materialize each result so jq 1.6 cannot catch an error from a later filter.
+  | [try monitoring catch
+      if $ARGS.named.inspect=="mqtt" then error(.) else
+        . as $reason | $raw | .monitoring=monitoring_defaults | .monitoring_warning=$reason end][0]
+  | . as $checked
+  | [try discovery catch
+      if $ARGS.named.inspect=="mqtt" then error(.) else
+        . as $reason | $checked | .homeassistant=discovery_defaults | .discovery_warning=$reason end][0];
 
 def mqtt:
   object("mqtt"; ["enabled","host","port","username_env","password_env","username_file","password_file",
-                  "topic","retain","qos","timeout_seconds","attempts","tls"])
+                  "topic","retain","qos","timeout_seconds","attempts","tls","monitoring","homeassistant"])
   | field("mqtt"; "enabled"; boolean("mqtt.enabled"))
   | field("mqtt"; "host"; check("mqtt.host"; clean and test("^[A-Za-z0-9_:][A-Za-z0-9_.:-]*$"); "invalid broker hostname or IP address"))
   | field("mqtt"; "port"; integer("mqtt.port"; 1; 65535))
@@ -171,6 +200,7 @@ def mqtt:
     | field("mqtt.tls"; "enabled"; boolean("mqtt.tls.enabled"))
     | field("mqtt.tls"; "ca_file"; data_path("mqtt.tls.ca_file")))
   | mqtt_defaults
+  | optional_consumers
   | check("mqtt.host"; (.enabled | not) or has("host"); "required when MQTT is enabled")
   | check("mqtt.username_env"; (has("username_env") and has("username_file")) | not; "choose one username source")
   | check("mqtt.password_env"; (has("password_env") and has("password_file")) | not; "choose one password source")

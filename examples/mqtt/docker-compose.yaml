@@ -13,6 +13,7 @@ services:
       TZ: ${TZ:-UTC}
       HOST_ROOT: /host
     volumes:
+      - ./data:/data
       - type: bind
         source: /srv/backupeverything/mqtt/source
         target: /host/srv/backupeverything/mqtt/source

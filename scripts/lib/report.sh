@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# shellcheck source=lib/statistics.sh
+source "$LIB/statistics.sh"
+
 log() {
     local level=$1 line
     shift
@@ -110,22 +113,11 @@ secret_value() {
     [[ -n $value && $value != *[[:cntrl:]]* ]] && printf '%s' "$value"
 }
 
-mqtt_publish() (
-    local suffix=$1 payload=$2 mode=${3:-state} options username password conf topic seconds attempts i key source
-    local -a args
+mqtt_prepare() {
+    local username password key source
     options=$(jq -c '.mqtt' <<< "$CONFIG") || return 1
-    [[ $(jq -r '.enabled' <<< "$options") == true ]] || return 0
     seconds=$(jq -r '.timeout_seconds' <<< "$options")
-    attempts=$(jq -r '.attempts' <<< "$options")
-    topic=$(jq -r '.topic' <<< "$options")
-    args=(-h "$(jq -r '.host' <<< "$options")" -p "$(jq -r '.port' <<< "$options")"
-          -q "$(jq -r '.qos' <<< "$options")" -t "$topic/$suffix" -s)
-    if [[ $mode == event ]]; then
-        attempts=1
-        (( seconds <= 2 )) || seconds=2
-    elif [[ $(jq -r '.retain' <<< "$options") == true ]]; then
-        args+=(-r)
-    fi
+    args=(-h "$(jq -r '.host' <<< "$options")" -p "$(jq -r '.port' <<< "$options")")
     if [[ $(jq -r '.tls.enabled' <<< "$options") == true ]]; then
         source=$(jq -r '.tls.ca_file // empty' <<< "$options")
         key=/etc/ssl/certs/ca-certificates.crt
@@ -158,6 +150,25 @@ mqtt_publish() (
         printf '%s %s\n' '-P' "$password" >> "$conf/mosquitto_pub" || return 1
     fi
     export XDG_CONFIG_HOME=$conf
+}
+
+mqtt_publish() (
+    local suffix=$1 payload=$2 mode=${3:-state} options conf topic seconds attempts i
+    local -a args
+    [[ $(jq -r '.mqtt.enabled' <<< "$CONFIG") == true ]] || return 0
+    mqtt_prepare || return 1
+    attempts=$(jq -r '.attempts' <<< "$options")
+    topic=$(jq -r '.topic' <<< "$options")
+    args+=(-q "$(jq -r '.qos' <<< "$options")" -t "$topic/$suffix" -s)
+    if [[ $mode == event ]]; then
+        attempts=1
+        (( seconds <= 2 )) || seconds=2
+    elif [[ $(jq -r '.retain' <<< "$options") == true ]]; then
+        args+=(-r)
+    fi
+    # Keep detailed diagnostics in local reports only.
+    payload=$(jq -c 'walk(if type=="object" and has("code") and has("message")
+        then .message=.code else . end)' <<< "$payload") || return 1
     for ((i=1; i<=attempts; i++)); do
         if timeout --kill-after=1s "${seconds}s" mosquitto_pub "${args[@]}" <<< "$payload" >/dev/null 2>&1; then
             return 0
@@ -202,6 +213,12 @@ persist_status() (
     [[ ! -L $STATE_DIR/locks/reports.lock ]] || return 1
     exec 6>>"$STATE_DIR/locks/reports.lock" && flock 6 || return 1
     write_report "$payload" "$name" || return 1
+    if [[ $(jq -r '.status' <<< "$payload") != running ]]; then
+        save_statistics "$payload" || :
+    fi
+    if [[ $(jq -r '.mqtt.monitoring.enabled' <<< "$CONFIG") == true && -d $RUN_DIR ]]; then
+        touch -- "$RUN_DIR/monitor.changed" || :
+    fi
     if [[ $(jq -r '.mqtt.enabled' <<< "$CONFIG") == true ]]; then
         mqtt_publish "jobs/$name" "$payload" || :
         if global=$(global_report); then mqtt_publish status "$global" || :; fi

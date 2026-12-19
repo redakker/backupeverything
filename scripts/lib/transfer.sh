@@ -87,6 +87,7 @@ check_sync_target() {
 
 sync_sources() {
     local mode=$1 index source target kind pattern rc
+    local totals files bytes file_sum=0 byte_sum=0 measured=true
     local -a flags=(-a --numeric-ids --no-devices --no-specials --stats --itemize-changes)
     local -a exclusions=() scoped=()
     [[ $(jq -r '.sync.hardlinks' <<< "$JOB") == true ]] && flags+=(-H)
@@ -136,7 +137,19 @@ sync_sources() {
             esac
             return 1
         fi
+        if [[ $mode == apply ]]; then
+            if totals=$(rsync_totals) && [[ $totals =~ ^[0-9]+\ [0-9]+$ ]]; then
+                read -r files bytes <<< "$totals"
+                file_sum=$((file_sum + 10#$files))
+                byte_sum=$((byte_sum + 10#$bytes))
+            else
+                measured=false
+            fi
+        fi
     done
+    if [[ $mode == apply && $measured == true ]]; then
+        TRANSFER_FILES=$file_sum TRANSFER_BYTES=$byte_sum
+    fi
 }
 
 reserve_partial() {

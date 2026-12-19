@@ -27,6 +27,7 @@ load_config() {
         { config_error "invalid YAML in $file"; return 2; }
     CONFIG=$(jq -ces --arg tz "${TZ:-}" -f "$LIB/config.jq" <<< "$json") ||
         { config_error "validation failed for $file"; return 2; }
+    jq -r '.mqtt | (.monitoring_warning,.discovery_warning) | select(.) | "[WARN] Optional feature disabled: " + .' <<< "$CONFIG" >&2
     target=$(jq -r '.timezone' <<< "$CONFIG") || return 2
     valid_timezone "$target" ||
         { config_error "timezone: unknown IANA timezone $target"; return 2; }
@@ -46,8 +47,7 @@ check_dependencies() {
         command -v "$tool" >/dev/null || { config_error "required executable is missing: $tool"; return 2; }
     done
     if [[ $(jq -r '.mqtt.enabled' <<< "$CONFIG") == true ]] && ! command -v mosquitto_pub >/dev/null; then
-        config_error 'mqtt.enabled requires mosquitto_pub'
-        return 2
+        printf '[WARN] MQTT unavailable: missing mosquitto_pub\n' >&2
     fi
 }
 
@@ -71,6 +71,8 @@ configure_runtime() {
     fi
     HOST_ROOT=${HOST_ROOT%/}
     STATE_DIR=${BACKUP_STATE_DIR:-/app/state}
+    DATA_DIR=/data
+    if [[ -z $HOST_ROOT ]]; then DATA_DIR=$STATE_DIR/data; fi
     RUN_DIR=${BACKUP_RUN_DIR:-/app/run}
     if [[ -n $HOST_ROOT && $HOST_ROOT != /* ]]; then
         config_error 'HOST_ROOT must be empty or an absolute directory other than /'
@@ -122,6 +124,19 @@ check_runtime_placement() {
             fi
         done <<< "$paths"
     done
+    # A data bind inside the selected host tree must never turn a source
+    # into a write target. Disable telemetry storage alone on conflict.
+    if [[ -n $HOST_ROOT ]]; then
+        protected_identity=$(HOST_ROOT='' mount_identity "$DATA_DIR") || DATA_DIR=
+        while [[ -n $DATA_DIR ]] && IFS= read -r path; do
+            mapped=$(host_path "$path")
+            identity=$(mount_identity "$mapped") || continue
+            if [[ ${identity%%$'\t'*} == "${protected_identity%%$'\t'*}" ]] &&
+                path_overlap "${identity#*$'\t'}" "${protected_identity#*$'\t'}"; then
+                DATA_DIR=
+            fi
+        done <<< "$paths"
+    fi
 }
 
 scheduler_alive() {

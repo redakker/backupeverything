@@ -25,6 +25,13 @@ mqtt:
   qos: 1
   timeout_seconds: 5
   attempts: 2
+  monitoring:
+    enabled: false
+    instance_id: homelab
+    heartbeat_interval: 60
+  homeassistant:
+    enabled: false
+    discovery_prefix: homeassistant
   tls:
     enabled: false
     # ca_file: /srv/backupeverything/secrets/broker-ca.pem

@@ -47,9 +47,11 @@ await_health() {
 }
 
 @test "Compose defaults to / and keeps /host as the target when the bind is narrowed" {
-    run compose config
+    run compose config --format json
     [ "$status" -eq 0 ]
-    [[ $output == *"source: $SCOPE"*'target: /host'* ]]
+    jq -e --arg scope "$SCOPE" --arg data "$CHECKOUT/data" '.services.backup.volumes |
+        any(.[]; .source==$scope and .target=="/host") and
+        any(.[]; .source==$data and .target=="/data")' <<< "$output"
     mv -- "$CHECKOUT/.env" "$CHECKOUT/env.saved"
     run compose config
     [ "$status" -eq 0 ]
@@ -73,6 +75,7 @@ await_health() {
     compose up -d --force-recreate
     await_health
     [ "$(compose ps -q backup)" != "$original" ]
+    compose exec -T backup jq -e '.instance.successful_executions==1' /data/statistics.json
     [ "$(compose exec -T backup cat "$mirror")" = 'isolated Compose test data' ]
     [ "$(compose exec -T backup jq -er '.last_success_at' /app/state/jobs/documents.json)" = "$last" ]
 }

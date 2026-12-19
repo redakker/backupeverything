@@ -11,6 +11,7 @@ services:
     environment:
       HOST_ROOT: /host
     volumes:
+      - ./data:/data
       - type: bind
         source: "${BACKUP_HOST_ROOT:-/}"
         target: /host

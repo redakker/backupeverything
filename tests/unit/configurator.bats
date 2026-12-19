@@ -17,6 +17,13 @@ setup() {
 
 teardown() { teardown_fixture; }
 
+@test "MQTT form validates and saves the optional monitoring and Discovery settings" {
+    run "${edit[@]}" <<< $'4\n1\ny\nbroker\n12\ny\n13\nhomelab\n14\n60\n15\ny\n16\nha\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    yq -o=json "$BACKUP_CONFIG" | jq -e '.mqtt | .monitoring=={enabled:true,instance_id:"homelab",heartbeat_interval:60}
+        and .homeassistant=={enabled:true,discovery_prefix:"ha"}'
+}
+
 unchanged() {
     cmp "$TEST_ROOT/original" "$BACKUP_CONFIG"
     [ -z "$(compgen -G "$BACKUP_CONFIG.bak.*")" ]

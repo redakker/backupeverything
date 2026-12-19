@@ -1,0 +1,73 @@
+- id: be_homelab_failure
+  alias: "Backup · Documents failed"
+  triggers:
+    - trigger: state
+      entity_id: sensor.be_homelab_job_documents_status
+      to: ["failed", "partial", "interrupted"]
+  actions:
+    - action: notify.mobile_app_my_phone
+      data:
+        title: Homelab backup
+        message: "Documents finished with status {{ trigger.to_state.state }}. Check the job log."
+
+- id: be_homelab_overdue
+  alias: "Backup · Documents overdue"
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.be_homelab_job_documents_overdue
+      to: "on"
+  actions:
+    - action: notify.mobile_app_my_phone
+      data:
+        message: "Homelab documents missed the backup deadline."
+
+- id: be_homelab_space
+  alias: "Backup · Mirror space low"
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.be_homelab_storage_documents_mirror_low_space
+      to: "on"
+      for: "00:02:00"
+  actions:
+    - action: notify.mobile_app_my_phone
+      data:
+        message: "Homelab mirror has insufficient free space or inodes."
+
+- id: be_homelab_offline
+  alias: "Backup · Instance unavailable"
+  triggers:
+    - trigger: template
+      value_template: "{{ not is_state('binary_sensor.be_homelab_online', 'on') }}"
+      for: "00:05:00"
+  actions:
+    - action: notify.mobile_app_my_phone
+      data:
+        message: "Homelab has been offline or missing heartbeats for five minutes."
+
+- id: be_homelab_recovery
+  alias: "Backup · Health restored"
+  triggers:
+    - trigger: state
+      entity_id: sensor.be_homelab_health
+      from: ["critical", "warning"]
+      to: healthy
+      for: "00:02:00"
+  actions:
+    - action: notify.mobile_app_my_phone
+      data:
+        message: "Homelab backups are healthy again."
+
+- id: be_homelab_daily
+  alias: "Backup · Morning summary"
+  triggers:
+    - trigger: time
+      at: "08:00:00"
+  actions:
+    - action: notify.mobile_app_my_phone
+      data:
+        title: Homelab daily report
+        message: >-
+          Health {{ states('sensor.be_homelab_health') }}.
+          Successful {{ states('sensor.be_homelab_successful_jobs') }},
+          failed {{ states('sensor.be_homelab_failed_jobs') }},
+          overdue {{ states('sensor.be_homelab_overdue_jobs') }}.

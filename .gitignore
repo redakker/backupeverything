@@ -1,6 +1,8 @@
 /config.yaml
 /.env
 /state/
+/data/
+examples/*/data/
 /ssh/
 /backups/
 /logs/
