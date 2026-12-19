@@ -55,6 +55,8 @@ teardown() {
     [ "$(stat -c '%u:%g:%a' "$deploy/config.yaml")" = "$user:600" ]
     [ "$(stat -c '%u:%g:%a' "$deploy/config.yaml".bak.*)" = "$user:600" ]
     cp "$deploy/config.yaml" "$deploy/old"
+    # Create the bind directory as the test user so Bats can remove root-owned statistics files.
+    mkdir -m 700 "$deploy/data"
     compose_editor up -d
     before=$(compose_editor ps -q backup)
     [ -n "$before" ]
