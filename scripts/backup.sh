@@ -48,7 +48,8 @@ list_jobs() {
         jq -r --arg status "$status" '
           "\(.name)  enabled=\(.enabled)  schedule=\(.schedule)  status=\($status)\n" +
           "  sources: \([.sources[].path] | join(", "))\n  destination: \(.destination)\n" +
-          "  archive: \(.archive.enabled)  copies: \([.copies[] | "\(.name)=\(.destination)"] | join(", "))"' <<< "$row"
+          "  archive: \(.archive.enabled and .archive.directory!=null)  copies: " +
+          ([.copies[] | "\(.name)=\(.destination) (\(if .compress==false then "rsync" else "tar.gz" end))"] | join(", "))' <<< "$row"
     done < <(jq -c '.jobs[]' <<< "$CONFIG")
 }
 

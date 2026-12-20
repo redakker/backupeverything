@@ -61,6 +61,29 @@ check_mirror() {
     check_mirror documents
 }
 
+@test "SSH staging uses container tmp even with inherited archiving and no host archive mount" {
+    cat >> "$TEST_ROOT/config.yaml" <<'YAML'
+    copies:
+      - name: offsite
+        destination: backup@127.0.0.1:/store
+defaults:
+  archive:
+    enabled: true
+  sync:
+    min_free_space_mb: 0
+YAML
+    # shellcheck disable=SC2016
+    run docker run --rm --network none "${volumes[@]}" --entrypoint bash "$IMAGE" -c '
+        backup --job documents
+        rc=$?
+        test -z "$(find /tmp -name "backupeverything.*" -print -quit)" || exit 1
+        exit "$rc"'
+    [ "$status" -eq 3 ]
+    [[ $output == *'Archive verified and finalized: /tmp/'*REMOTE_UNREACHABLE* ]]
+    [ ! -e "$TEST_ROOT/backups/documents.archives" ]
+    check_mirror documents
+}
+
 @test "selective mounts support a real schedule, isolated failure, startup, manual CLI and recreation" {
     cat >> "$TEST_ROOT/config.yaml" <<'YAML'
   - name: missing

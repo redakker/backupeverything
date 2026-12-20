@@ -114,10 +114,54 @@ teardown() { teardown_fixture; }
     [ "$status" -eq 2 ]
     [[ $output == *'without . or .. segments'* ]]
     cp "$TEST_ROOT/original" "$BACKUP_CONFIG"
-    yq -i '.jobs[0].copies = [{"name":"remote","destination":"backup@example.org:/store"}]' "$BACKUP_CONFIG"
+    yq -i '.jobs[0].copies = [{"name":"local","destination":"/store"}]' "$BACKUP_CONFIG"
     run "${BACKUP[@]}" --validate
     [ "$status" -eq 2 ]
     [[ $output == *'copies require archive.enabled'* ]]
+}
+
+@test "SSH copies select compression independently of local archives and inherit the sync reserve" {
+    yq -i '.defaults.copies = [{"name":"remote","destination":"backup@example.org:/store"},
+        {"name":"files","destination":"backup@example.org:/files","compress":false}] |
+        .jobs[0].sync.min_free_space_mb=321' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 0 ]
+    yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq" |
+        jq -e '.jobs[0] | .archive.enabled==false and .archive.directory==null and
+            .copies[0].compress==true and .copies[1].compress==false and
+            all(.copies[]; .min_free_space_mb==321)'
+}
+
+@test "SSH jobs with inherited archiving use no implicit archive path or storage sensor" {
+    yq -i '.defaults.archive.enabled=true | .jobs[0].copies=[
+        {"name":"offsite","destination":"backup@example.org:/store"},
+        {"name":"usb","destination":"/disk"}]' "$BACKUP_CONFIG"
+    local effective
+    effective=$(yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq")
+    jq -e 'all(.paths[]; .field!="archive.directory")' <<< "$effective"
+    jq -e -L "$APP/lib" 'include "monitor"; [destinations | .id]==["documents-mirror","9-documents-usb-copy"]' <<< "$effective"
+    yq -i '.jobs[0].archive.directory="/archives"' "$BACKUP_CONFIG"
+    yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq" |
+        jq -e -L "$APP/lib" 'include "monitor"; any(destinations; .id=="documents-archive" and .path=="/archives")'
+    yq -i 'del(.jobs[0].copies) | del(.jobs[0].archive)' "$BACKUP_CONFIG"
+    yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq" |
+        jq -e '.jobs[0] | .archive.directory==(.destination+".archives/documents")'
+}
+
+@test "compress is an SSH boolean and SSH roots never accept force" {
+    yq -i '.jobs[0].archive.enabled=true | .jobs[0].copies = [
+        {"name":"remote","destination":"backup@example.org:/store","compress":"false"}]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *'compress: expected a boolean'* ]]
+    yq -i '.jobs[0].copies[0].compress=false | .jobs[0].copies[0].force=true' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *'force: destination creation applies only to local copies'* ]]
+    yq -i '.jobs[0].copies[0].destination="/store"' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *'compress'* ]]
 }
 
 @test "overlapping destinations, source recursion and duplicate basenames are rejected" {

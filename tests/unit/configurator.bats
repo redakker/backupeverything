@@ -256,6 +256,13 @@ INPUT
       .copies[0].force and .copies[1].connect_timeout_seconds==22 and .sentinel.value=="guard"'
 }
 
+@test "the editor saves an uncompressed SSH copy without asking for local archiving" {
+    run "${edit[@]}" <<< $'6\n1\n11\na\n2\nfiles\nbackup@vault:/store\n7\nn\n0\n0\n0\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    yq -o=json "$BACKUP_CONFIG" | jq -e '.jobs[0] | .archive==null and
+      .copies==[{"name":"files","destination":"backup@vault:/store","compress":false}]'
+}
+
 @test "MQTT credentials are references and TLS automatic port is never materialized" {
     run "${edit[@]}" <<< $'4\n1\ny\nmqtt.example.net\n3\n1884\n3\n:u\n9\ny\n11\n2\nTEST_USER\nTEST_PASSWORD\n0\n0\n9\ny\n0'
     [ "$status" -eq 0 ]

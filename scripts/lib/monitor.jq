@@ -3,11 +3,10 @@
 def destinations:
   .jobs[] | .name as $job |
   {id:($job+"-mirror"),path:.destination,reserve:.sync.min_free_space_mb,required_mount,sentinel,force},
-  (if .archive.enabled then
-    (.archive | {id:($job+"-archive"),path:.directory,reserve:.min_free_space_mb,required_mount,sentinel,force,owner:$job}),
-    (.copies[] | select(.destination|startswith("/")) |
-      {id:"\($job|length)-\($job)-\(.name)-copy",path:.destination,reserve:.min_free_space_mb,required_mount,sentinel,force,owner:$job})
-   else empty end);
+  (.archive | select(.enabled and .directory) |
+    {id:($job+"-archive"),path:.directory,reserve:.min_free_space_mb,required_mount,sentinel,force,owner:$job}),
+  (.copies[]? | select(.destination|startswith("/")) |
+    {id:"\($job|length)-\($job)-\(.name)-copy",path:.destination,reserve:.min_free_space_mb,required_mount,sentinel,force,owner:$job});
 
 def obligation($job;$zone;$old;$success;$next):
   if $job.enabled|not then null

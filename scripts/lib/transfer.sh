@@ -85,18 +85,25 @@ check_sync_target() {
     inspect_path "${target%/*}" write && reject_nested_mounts "$target"
 }
 
-sync_sources() {
-    local mode=$1 index source target kind pattern rc
-    local totals files bytes file_sum=0 byte_sum=0 measured=true
-    local -a flags=(-a --numeric-ids --no-devices --no-specials --stats --itemize-changes)
-    local -a exclusions=() scoped=()
-    [[ $(jq -r '.sync.hardlinks' <<< "$JOB") == true ]] && flags+=(-H)
-    [[ $(jq -r '.sync.acls' <<< "$JOB") == true ]] && flags+=(-A)
-    [[ $(jq -r '.sync.xattrs' <<< "$JOB") == true ]] && flags+=(-X)
-    [[ $mode == preview ]] && flags+=(--dry-run)
+rsync_options() {
+    local pattern
+    RSYNC_FLAGS=(-a --numeric-ids --no-devices --no-specials --stats --itemize-changes)
+    DIRECTORY_FLAGS=()
+    [[ $(jq -r '.sync.hardlinks' <<< "$JOB") == true ]] && RSYNC_FLAGS+=(-H)
+    [[ $(jq -r '.sync.acls' <<< "$JOB") == true ]] && RSYNC_FLAGS+=(-A)
+    [[ $(jq -r '.sync.xattrs' <<< "$JOB") == true ]] && RSYNC_FLAGS+=(-X)
+    [[ $(jq -r '.sync.delete' <<< "$JOB") == true ]] && DIRECTORY_FLAGS+=(--delete-delay)
     while IFS= read -r pattern; do
-        [[ -n $pattern ]] && exclusions+=("--exclude=$pattern")
+        [[ -n $pattern ]] && DIRECTORY_FLAGS+=("--exclude=$pattern")
     done < <(jq -r '.exclude[]' <<< "$JOB")
+}
+
+sync_sources() {
+    local mode=$1 index source target kind rc
+    local totals files bytes file_sum=0 byte_sum=0 measured=true
+    local -a scoped=()
+    rsync_options
+    [[ $mode == preview ]] && RSYNC_FLAGS+=(--dry-run)
     for index in "${!SOURCE_PATHS[@]}"; do
         check_sync_target "${TARGET_PATHS[index]}" "${SOURCE_TYPES[index]}" ||
             { record_fs_error sync; return 1; }
@@ -111,8 +118,7 @@ sync_sources() {
         fi
         scoped=()
         if [[ $kind == dir ]]; then
-            scoped=("${exclusions[@]}")
-            [[ $(jq -r '.sync.delete' <<< "$JOB") == true ]] && scoped+=(--delete-delay)
+            scoped=("${DIRECTORY_FLAGS[@]}")
         fi
         log INFO "Rsync $mode: $source -> $target"
         if [[ $mode == preview && ! -d ${target%/*} ]]; then
@@ -127,7 +133,7 @@ sync_sources() {
             fi
         fi
         [[ $kind == dir ]] && { source+=/; target+=/; }
-        run_logged rsync "${flags[@]}" "${scoped[@]}" -- "$source" "$target"
+        run_logged rsync "${RSYNC_FLAGS[@]}" "${scoped[@]}" -- "$source" "$target"
         rc=$?
         if (( rc != 0 )); then
             case $rc in
@@ -164,14 +170,41 @@ commit_partial() {
     TEMP_FILE=
 }
 
-create_archive() {
-    local target index start=$SECONDS options reserve
-    local -a members=() flags=(--format=pax --numeric-owner)
-    options=$(jq -c '.archive' <<< "$JOB")
-    reserve=$(jq -r '.min_free_space_mb' <<< "$options")
-    if ! { check_destination "$ARCHIVE_DIR" "$options" "$reserve" && prepare_destination "$ARCHIVE_DIR" "$options"; }; then
-        record_fs_error archive
+check_temp_storage() {
+    local root path identity
+    if [[ $TEMP_ROOT != /* || ! -d $TEMP_ROOT || ! -w $TEMP_ROOT || ! -x $TEMP_ROOT ]] ||
+        ! path_without_links "$TEMP_ROOT" || ! TEMP_ROOT=$(realpath -e -- "$TEMP_ROOT") ||
+        ! root=$(HOST_ROOT='' mount_identity "$TEMP_ROOT"); then
+        fs_error DESTINATION_NOT_WRITABLE "cannot stage a temporary archive in $TEMP_ROOT"
         return 1
+    fi
+    # Native TMPDIR and custom binds must not put staging inside a backup tree.
+    while IFS= read -r path; do
+        identity=$(mount_identity "$(host_path "$path")") || continue
+        if [[ ${identity%%$'\t'*} == "${root%%$'\t'*}" ]] &&
+            path_contains "${root#*$'\t'}" "${identity#*$'\t'}"; then
+            fs_error DESTINATION_NOT_WRITABLE "temporary storage $TEMP_ROOT is inside $path"
+            return 1
+        fi
+    done < <(jq -r '.paths[].path | select(startswith("/"))' <<< "$CONFIG")
+    check_space "$TEMP_ROOT" "$(jq -r '.sync.min_free_space_mb' <<< "$JOB")"
+}
+
+create_archive() {
+    local target index start=$SECONDS options reserve directory=$ARCHIVE_DIR
+    local -a members=() flags=(--format=pax --numeric-owner)
+    if [[ -z $directory ]]; then
+        check_temp_storage || { record_fs_error archive; return 1; }
+        TEMP_ARCHIVE_DIR=$(mktemp -d -- "$TEMP_ROOT/backupeverything.XXXXXXXXXX") ||
+            { record_error ARCHIVE_FAILED archive 'cannot create private staging directory'; return 1; }
+        directory=$TEMP_ARCHIVE_DIR
+    else
+        options=$(jq -c '.archive' <<< "$JOB")
+        reserve=$(jq -r '.min_free_space_mb' <<< "$options")
+        if ! { check_destination "$directory" "$options" "$reserve" && prepare_destination "$directory" "$options"; }; then
+            record_fs_error archive
+            return 1
+        fi
     fi
     for index in "${!TARGET_PATHS[@]}"; do
         target=${TARGET_PATHS[index]}
@@ -183,7 +216,7 @@ create_archive() {
     done
     [[ $(jq -r '.sync.acls' <<< "$JOB") == true ]] && flags+=(--acls)
     [[ $(jq -r '.sync.xattrs' <<< "$JOB") == true ]] && flags+=(--xattrs)
-    ARCHIVE_FILE=$ARCHIVE_DIR/${JOB_NAME}_$RUN_ID.tar.gz
+    ARCHIVE_FILE=$directory/$ARCHIVE_NAME
     if ! reserve_partial "$ARCHIVE_FILE.partial" ||
         ! run_logged tar "${flags[@]}" -czf "$TEMP_FILE" -C "$MIRROR" -- "${members[@]}"; then
         record_error ARCHIVE_FAILED archive 'tar could not create the compressed archive'
@@ -206,7 +239,7 @@ create_archive() {
 
 copy_local() {
     local directory=$1 options=$2 reserve=$3 final
-    final=$directory/${ARCHIVE_FILE##*/}
+    final=$directory/$ARCHIVE_NAME
     if ! { check_destination "$directory" "$options" "$reserve" "$ARCHIVE_BYTES" &&
         prepare_destination "$directory" "$options"; }; then
         record_fs_error "$COPY_STAGE"
@@ -226,7 +259,7 @@ remote_command() {
     local operation=$1
     shift
     run_logged timeout --kill-after=5s "${TRANSFER_LIMIT}s" ssh "${SSH_FLAGS[@]}" -- "$SSH_HOST" \
-        bash -s -- "$operation" "$SSH_DIRECTORY" "${ARCHIVE_FILE##*/}" "$JOB_NAME" "$@" \
+        bash -s -- "$operation" "$SSH_DIRECTORY" "$ARCHIVE_NAME" "$JOB_NAME" "$@" \
         < <(cat -- "$LIB/retention.sh" "$LIB/remote.sh")
 }
 
@@ -240,10 +273,9 @@ prepare_ssh() {
                "-oConnectTimeout=$connect" -oServerAliveInterval=10 -oServerAliveCountMax=2)
 }
 
-copy_remote() {
-    local copy=$1 destination=$2 reserve=$3 digest flags rc code
-    prepare_ssh "$copy" "$destination"
-    remote_command preflight "$((reserve * 1024 * 1024 + ARCHIVE_BYTES))"
+ssh_preflight() {
+    local rc code
+    remote_command "$@"
     rc=$?
     if (( rc != 0 )); then
         case $rc in
@@ -255,13 +287,50 @@ copy_remote() {
         record_error "$code" "$COPY_STAGE" "SSH destination preflight failed (exit $rc)"
         return 1
     fi
+}
+
+copy_remote_files() {
+    local copy=$1 destination=$2 reserve=$3 index source relative encoded target kind
+    local -a scoped=()
+    prepare_ssh "$copy" "$destination"
+    for index in "${!TARGET_PATHS[@]}"; do
+        source=${TARGET_PATHS[index]} kind=${SOURCE_TYPES[index]}
+        if ! { check_sync_target "$source" "$kind" && [[ -e $source ]]; }; then
+            record_error COPY_FAILED "$COPY_STAGE" "missing or unsafe mirror member: $source"
+            return 1
+        fi
+        relative=${source#"$MIRROR/"}
+        # SSH joins command arguments into shell text. Encode arbitrary source names.
+        encoded=$(printf '%s' "$relative" | base64 -w0) ||
+            { record_error COPY_FAILED "$COPY_STAGE" 'cannot encode mirror path'; return 1; }
+        ssh_preflight files "$((reserve * 1024 * 1024))" "$kind" "$encoded" || return 1
+        target=$destination/$relative
+        scoped=()
+        if [[ $kind == dir ]]; then
+            source+=/ target+=/
+            scoped=("${DIRECTORY_FLAGS[@]}")
+        fi
+        log INFO "Rsync SSH: $source -> $target"
+        if ! run_logged timeout --kill-after=5s "${TRANSFER_LIMIT}s" \
+            rsync "${RSYNC_FLAGS[@]}" "${scoped[@]}" --protect-args --one-file-system \
+            -e "ssh ${SSH_FLAGS[*]}" -- "$source" "$target"; then
+            record_error COPY_FAILED "$COPY_STAGE" "remote rsync failed at $target"
+            return 1
+        fi
+    done
+}
+
+copy_remote() {
+    local copy=$1 destination=$2 reserve=$3 digest flags
+    prepare_ssh "$copy" "$destination"
+    ssh_preflight preflight "$((reserve * 1024 * 1024 + ARCHIVE_BYTES))" || return 1
     if ! digest=$(sha256sum < "$ARCHIVE_FILE"); then
         record_error COPY_FAILED "$COPY_STAGE" "could not hash archive for remote verification"
         return 1
     fi
     flags="ssh ${SSH_FLAGS[*]}"
     if run_logged timeout --kill-after=5s "${TRANSFER_LIMIT}s" \
-        rsync -t --protect-args -e "$flags" -- "$ARCHIVE_FILE" "$destination/.${ARCHIVE_FILE##*/}.partial" &&
+        rsync -t --protect-args -e "$flags" -- "$ARCHIVE_FILE" "$destination/.$ARCHIVE_NAME.partial" &&
         remote_command finalize "${digest%% *}"; then
         return 0
     fi

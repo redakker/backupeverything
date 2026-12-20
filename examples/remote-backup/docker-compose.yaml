@@ -25,11 +25,6 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: /srv/backupeverything/remote-backup/archives
-        target: /host/srv/backupeverything/remote-backup/archives
-        bind:
-          create_host_path: false
-      - type: bind
         source: /srv/backupeverything/remote-backup/logs
         target: /host/srv/backupeverything/remote-backup/logs
         bind:

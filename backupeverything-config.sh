@@ -402,7 +402,7 @@ changes() {
 safety_summary() {
     local names
     names=$(jq -r '[.jobs[] | select(.sync.delete) | .name] | join(", ")' <<< "$effective")
-    [[ -z $names ]] || ui_warning "Mirror deletion for $names. Review --dry-run before running."
+    [[ -z $names ]] || ui_warning "Mirror deletion for $names also applies to plain SSH copies. Dry runs skip remote checks."
     if jq -e '.mqtt.enabled and (.mqtt.tls.enabled|not)' <<< "$effective" >/dev/null; then
         ui_warning "Plaintext MQTT can expose credentials and reports."
     fi
@@ -882,12 +882,13 @@ reserve_control='min_free_space_mb|Free space reserve (MiB)|number:0:1000000000|
 mount_control='required_mount|Mount and sentinel|protection'
 archive_editor() {
     ui_info 'The mirror tracks current files. Compressed archives preserve earlier versions.'
-    ui_info 'Default directory is <destination>.archives/<job-name>. Zero keeps all completed archives.'
-    ui_warning 'Copies require archives. Clear copies explicitly if turning archives off.'
+    ui_info 'With SSH copies, enable archiving and specify a directory to keep local archives too.'
+    ui_info 'Without SSH the default is <destination>.archives/<job-name>. Zero keeps all completed archives.'
     form 'Archive settings' "$1.archive" 'enabled|Create archives|bool' 'directory|Directory|directory' \
         'format|Archive format|format' "$force_control" "$retention_control" "$reserve_control" "$mount_control" || return 1
-    if [[ $(value "$1.archive.enabled") == false && $(value "$1.copies") != '[]' ]]; then
-        ui_warning 'Copies remain configured. Enable archiving or clear copies before saving.'
+    if [[ $(value "$1.archive.enabled") == false ]] &&
+        at "$1.copies" "$view" | jq -e 'any(.[]?; .destination | startswith("/"))' >/dev/null; then
+        ui_warning 'Local copies require archiving. Enable it or remove local copies before saving.'
     fi
 }
 edit_sentinel() {
@@ -960,13 +961,15 @@ copy_item() {
     if [[ $kind == remote ]]; then
         ui_info "Prepare the remote directory, public key authentication and verified known_hosts separately."
         ui_info "Strict SSH host-key verification is required. No connection will be made."
+        ui_info 'Compress sends a verified tar.gz. Plain rsync follows sync.delete and ignores retention.'
         controls=('connect_timeout_seconds|Connection timeout|number:1:300|Default 10 seconds.' \
-            'transfer_timeout_seconds|Transfer timeout|number:1:86400|Default 3600 seconds.')
+            'transfer_timeout_seconds|Transfer timeout|number:1:86400|Default 3600 seconds.' \
+            'compress|Compress before transfer|bool|Default yes. Choose no for plain rsync.')
     else
         controls=("$force_control" "$mount_control")
     fi
     while :; do
-        form "Archive copy / $kind" "$key" 'name|Copy name|identifier!' "destination|Destination|$kind!" \
+        form "Copy / $kind" "$key" 'name|Copy name|identifier!' "destination|Destination|$kind!" \
             "$retention_control" "$reserve_control" "${controls[@]}" || return 1
         section_valid copy "$key" && return 0
         ui_error "Fix the copy or cancel with :c."
@@ -1006,7 +1009,7 @@ list_editor() {
     local list=$1 length item num
     case $list in
         *.exclude) ui_info 'Literal rsync patterns, for example .git/, *.tmp or /cache/***' ;;
-        *.copies) ui_info 'Copies require archive creation. Default retention is 5 completed archives.' ;;
+        *.copies) ui_info 'Local copies require archiving. SSH copies can send a temporary tar.gz or plain files.' ;;
         *_commands)
             ui_warning 'Commands run later inside the backup runtime. Use :m for multiline input.'
             ui_info 'Continuing a failed pre-command gives at best partial status. A failed post-command still fails the job and skips retention.' ;;
@@ -1063,8 +1066,9 @@ summary() {
     show_values "$job.name" "$job.destination" "$job.enabled" "$job.sync.delete" "$job.archive.enabled"
     at "$job" "$view" | jq -r '
         (.sources[]|"   Source             "+(if type=="string" then . else .path end)),
-        (if .archive.enabled then "   Archive            "+.archive.directory else empty end),
-        (.copies[]|"   Copy               "+.name+"  "+.destination)'
+        (if .archive.enabled and .archive.directory then "   Archive            "+.archive.directory else empty end),
+        (.copies[]|"   Copy               "+.name+"  "+.destination+
+           (if .compress==false then " (rsync)" else " (tar.gz)" end))'
 }
 redacted() {
     jq 'walk(if type=="object" then
@@ -1099,7 +1103,7 @@ job_editor() {
             option 3 'Schedule'; option 4 'Sources'; option 5 'Mirror destination'
         fi
         option 6 'Preserve source paths'; option 7 'Run on startup'; option 8 'Exclusions'
-        option 9 'Synchronization'; option 10 'Archive settings'; option 11 'Additional archive copies'
+        option 9 'Synchronization'; option 10 'Archive settings'; option 11 'Local and SSH copies'
         option 12 'Pre-backup commands'; option 13 'Post-backup commands'; option 14 'Mirror mount protection'
         if [[ $key != defaults ]]; then
             option 15 'Allow mirror creation (force)'; option 16 'View effective job'

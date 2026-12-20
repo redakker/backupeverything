@@ -386,7 +386,7 @@ volumes:
 1. Startup validates the configuration, takes a private snapshot, generates and checks the crontab, and runs any startup jobs. Supercronic then runs in the foreground.
 2. Each run locks its job and, by default, waits for the global lock. It opens a run log, records `running`, checks its primary destination, and runs any pre-commands.
 3. Before synchronization the engine checks the destination again and checks all sources. Each source is synchronized to its own subtree or file. The default mirror keeps extra files.
-4. With archives enabled, the engine compresses only the current job's mirrored source entries. It verifies the archive, finalizes it atomically, and attempts each copy independently.
+4. The engine builds any requested archive from the job’s mirrored entries, verifies it, and attempts each copy independently. An SSH copy can also sync those entries directly with rsync.
 5. Post-commands run after successful primary synchronization and, when enabled, successful primary archive creation. The engine applies retention to destinations that received a verified archive after post-commands pass. It records a final status and preserves the previous successful timestamp across failed or partial attempts.
 
 Rsync uses size and modification time to decide whether regular files changed. It copies permissions and modification times, requests numeric IDs, and preserves symbolic links found inside source directories as links. Special files such as devices and sockets are skipped. Ownership preservation depends on the running user's privileges and destination filesystem. Hardlinks, ACLs, and extended attributes can be enabled separately. Hardlinks are preserved within an individual directory transfer. Source paths and mirror root paths must be real segments without symbolic links, including when a source is a single file.
@@ -468,7 +468,7 @@ Each directory contains a complete Compose file, config, environment example, an
 | [Exclusions and deletion](examples/exclusions/README.md) | Source-root patterns and dry-run deletion output |
 | [Compressed archives](examples/archives/README.md) | Daily tar.gz with five retained archives |
 | [External drive](examples/external-drive/README.md) | Exact mount and sentinel verification, independent retention |
-| [Remote SSH](examples/remote-backup/README.md) | A dedicated key, verified host identity, remote retention |
+| [Remote SSH](examples/remote-backup/README.md) | SSH key setup, temporary tar.gz uploads with remote retention, and plain rsync |
 | [Databases](examples/databases/README.md) | MariaDB, MySQL, PostgreSQL, and SQLite exports |
 | [MQTT](examples/mqtt/README.md) | Optional broker authentication and status |
 | [Home Assistant](examples/home-assistant/README.md) | Sensors, failure notifications, and an overdue check |
@@ -484,13 +484,28 @@ A pre-command normally stops the job on failure. `continue_on_error: true` permi
 
 ## Archives, copies and retention
 
-An enabled archive comes from the synchronized mirror. Members use relative original path names or the configured basename layout. An archive such as `documents_2026-11-29_03-00-00_1795917600000000000_6ec7d9a21528.tar.gz` uses local wall time, epoch nanoseconds, and a random suffix. The engine writes a private `.partial` file beside the final archive, checks the gzip stream and tar structure, then renames it. Size and duration are logged and reported. The default archive location is `<destination>.archives/<job-name>`.
+Every job updates a local mirror first. To send a backup over SSH, add a copy to the job. No `archive` block or `force` setting is required for SSH. Prepare the writable remote directory and configure a dedicated SSH key and verified host key as shown in the [remote example](examples/remote-backup/README.md).
 
-Local copies verify the bytes before final rename. SSH copies require a pre-existing, writable remote directory, strict host key verification, public key authentication, rsync, Bash, and GNU coreutils on the server. Use an SSH alias for a custom port or address. Remote paths are absolute and restricted to letters, digits, dot, underscore, hyphen and slash. The engine checks remote free space and inodes with GNU `df`, uploads to a distinct temporary path, and confirms the SHA-256 digest before final rename. A remote filesystem that cannot report free bytes reliably fails the preflight. A connection error or failed transfer leaves prior completed copies available. Forced shutdown or an unreachable server during cleanup can leave temporary files for inspection.
+```yaml
+    copies:
+      - name: offsite
+        destination: backup@vault:/srv/backup/documents
+        compress: true
+        retention_count: 14
+```
 
-Each archive directory or copy keeps the newest `retention_count` completed files for that job. Defaults are five at each location, and zero keeps all completed archives. A location is pruned only after a new archive has been verified there and required post-commands have passed. Other jobs' files, temporary files, symlinks, and names outside the engine's exact filename format are ignored. Retention uses the embedded epoch timestamp for ordering across local timezone changes. Archive history can include a verified primary archive from a run whose copy or post-command later failed. Mirrors keep the latest copied tree and provide no version retention.
+- **`compress: true` (default)** uploads a verified tar.gz. The example keeps the newest 14 archives on the server. The engine uses a private directory under the container’s `/tmp` and removes it after copying, including on failure or a handled interruption. Native runs use `TMPDIR` or `/tmp`. Allow enough free space for one complete archive. Multiple compressed copies share it.
+- **`compress: false`** runs rsync over SSH for each mirrored source. It preserves the mirror layout, exclusions and metadata settings. For example, with `preserve_path: false`, the source `/srv/docker` appears at `<remote-directory>/docker/`. Plain copies ignore `retention_count`. By default extra files stay in place. **`sync.delete: true` can delete remote files** within each directory source’s subtree. Dry runs skip SSH and cannot preview those deletions. A failed transfer can leave individual files updated or deleted.
 
-Before any transfer the engine checks mounts and free space, including inodes when the filesystem reports them. `min_free_space_mb` uses MiB. Copy preflight requires space for both the reserve and the completed archive bytes. For mirrors and compression the free-space check is a starting threshold. Changed file sizes, compression ratios, quotas, and concurrent writers can still cause an out-of-space failure. Existing history is preserved during space failures. A copy failure is independent of other copies and yields a partial run if the primary operations succeed.
+**Upgrading an SSH job** — If you relied on the implicit local archive directory, set `archive.enabled: true` and specify its path in `archive.directory` to continue keeping local history. Without that path an SSH job leaves old local archives untouched and skips new ones, even with inherited archiving enabled. An explicitly enabled local archive is reused for compressed copies. Jobs without SSH still default to `<destination>.archives/<job-name>` when archiving is enabled.
+
+An archive contains only the job’s mirrored entries, with relative paths or basenames according to the mirror layout. A name such as `documents_2026-11-29_03-00-00_1795917600000000000_6ec7d9a21528.tar.gz` includes local wall time, epoch nanoseconds, and a random suffix. The engine writes a private `.partial` file beside the final archive, checks the gzip stream and tar structure, then renames it. Size and duration are logged and reported even for temporary archives.
+
+Local archive copies verify the bytes before final rename. SSH copies require strict host key verification, public key authentication, rsync, Bash, and GNU coreutils on the server. Use an SSH alias for a custom port or address. Configured remote paths are absolute and restricted to letters, digits, dot, underscore, hyphen and slash. The engine checks remote free space and inodes with GNU `df`. An unreliable free byte count fails the preflight. For compressed transfers it uploads to a distinct temporary path and confirms the SHA-256 digest before final rename. Previous completed archives survive connection and transfer failures. A forced shutdown or an unreachable server during cleanup can leave temporary files for inspection.
+
+Each archive directory or compressed copy destination keeps the newest `retention_count` completed files for that job. Defaults are five at each location, and zero keeps all completed archives. A location is pruned only after a new archive has been verified there and required post-commands have passed. Other jobs' files, temporary files, symlinks, and names outside the engine's exact filename format are ignored. Retention uses the embedded epoch timestamp for ordering across local timezone changes. Archive history can include a verified primary archive from a run whose copy or post-command later failed. Mirrors keep the latest copied tree and provide no version retention.
+
+Before any transfer the engine checks mounts and free space, including inodes when the filesystem reports them. `min_free_space_mb` uses MiB. Archive copy preflight requires space for both the reserve and the completed archive bytes. For mirrors, plain SSH copies and compression the free-space check is a starting threshold. Temporary compression uses `sync.min_free_space_mb`. Changed file sizes, compression ratios, quotas, and concurrent writers can still cause an out-of-space failure. Existing history is preserved during space failures. A copy failure is independent of other copies and yields a partial run if the primary operations succeed.
 
 ## Configuration reference
 
@@ -530,30 +545,31 @@ Use one YAML document. Missing required fields, unknown fields, duplicate keys, 
 | `pre_commands[].continue_on_error`, `post_commands[].continue_on_error` | Boolean, `false` | Set `true` for an optional pre-command, such as a diagnostic collection step, so the backup can proceed with a recorded error and finish at best `partial`. A failed post-command can let later hooks run with this setting, and the run still fails. By default the hook sequence stops at the failure. |
 | `required_mount`, `sentinel` | Optional path and mapping | At job level, these protect the mirror destination. For a job with its source and archive on separate external disks, set each guard on the source mapping and `archive` respectively. The same fields apply to local copies. See the mount fields below. |
 | `sync`, `archive` | Mappings, optional | Use `sync` to tune mirror behavior or `archive` to keep historical snapshots. If omitted, the job uses its inherited or built-in settings. Nested settings can be overridden one field at a time. |
-| `copies` | List, `[]` | Add a local SSD or remote SSH destination to keep another copy of each completed archive. A nonempty list requires `archive.enabled: true`. With an empty list, only the primary archive is created when archiving is enabled. |
+| `copies` | List, `[]` | Add a local archive copy or an SSH destination. Only local copies require `archive.enabled: true`. Each SSH copy chooses its own transfer mode. |
 
 ### Synchronization, archive and copy fields
 
 | Field | Type and default | When to set it and what happens |
 | --- | --- | --- |
-| `sync.delete` | Boolean, `false` | Set `true` when deleting a photo at the source should also remove it from that directory's mirror subtree. With the default `false`, the mirrored copy stays. Preview planned deletions with `--dry-run`. |
+| `sync.delete` | Boolean, `false` | Set `true` to remove files missing from a source within its mirror subtree and its plain SSH copies. Extra files stay by default. `--dry-run` previews local deletions only. |
 | `sync.min_free_space_mb` | Integer 0–1000000000, `1024` | Set `2048` to require at least 2 GiB free before starting a mirror update. The default requires 1024 MiB. `0` removes the minimum byte reserve and still checks for free inodes where reported. |
 | `sync.hardlinks` | Boolean, `false` | Set `true` when a source stores several names for the same file inode and you want them to remain hardlinked in the mirror. This works within each directory transfer. With the default `false`, rsync can copy those names as separate files. |
 | `sync.acls` | Boolean, `false` | Set `true` to preserve named-user or group access rules for a shared directory. Rsync and archive creation include ACLs when enabled. The default preserves ordinary mode bits through rsync without copying extended ACLs from the source. |
 | `sync.xattrs` | Boolean, `false` | Set `true` when software stores metadata in extended attributes such as `user.comment`. Rsync and archive creation include xattrs when enabled, subject to filesystem support and permissions. By default rsync skips copying source xattrs. |
-| `archive.enabled` | Boolean, `false` | Set `true` for a daily documents job if you need to restore yesterday's version after today's mirror overwrites it. Each successful archive creation adds a compressed snapshot of the selected mirror paths. With the default `false`, there is only the mirror. |
-| `archive.directory` | Absolute host path, derived | Use `/srv/archives/photos` when archives should live on a different writable bind from the mirror. Keep it outside the mirror and source roots. If omitted when archiving is enabled, the location is `<destination>.archives/<job-name>`. |
+| `archive.enabled` | Boolean, `false` | Enable local archive history. Jobs with SSH copies also need an explicit `archive.directory` to retain the archive locally. SSH compression works independently. |
+| `archive.directory` | Absolute host path, optional | Choose a writable location outside the mirror and sources, e.g. `/srv/archives/photos`. If omitted, jobs with SSH copies skip local archive storage. Other jobs with archiving enabled use `<destination>.archives/<job-name>`. |
 | `archive.force` | Boolean, `false` | Set `true` to initialize a new archive directory on a prepared writable filesystem. Mount and sentinel checks still apply. By default a missing archive directory causes archive creation to fail. |
 | `archive.format` | String, `tar.gz` | Specify `tar.gz` if you want to make the restore format explicit in the job. It is the only supported value, and omitting it produces the same gzip-compressed tar archive. |
 | `archive.retention_count` | Integer 0–100000, `5` | Set `7` on a daily job to keep seven completed primary archives after successful pruning. This is a count of archives, so missed runs can span more calendar days. The default keeps five and `0` keeps all. |
 | `archive.min_free_space_mb` | Integer 0–1000000000, effective sync reserve | Set `4096` to require at least 4 GiB free on the archive volume before compression starts. Omit it to use the job's effective `sync.min_free_space_mb`. |
 | `copies[].name` | String, required per copy | Use `offsite` to identify the remote copy in status reports and errors. Names follow the job name syntax and must be unique within the job. |
 | `copies[].destination` | String, required per copy | Use `/mnt/backup-ssd/photos` for a second local disk or `backup@vault:/srv/archives/photos` for a remote SSH copy. Each copy needs its own destination. |
+| `copies[].compress` | Boolean, `true`, SSH only | Upload a verified tar.gz by default. Set `false` to send the mirror entries with rsync. |
 | `copies[].force` | Boolean, `false` | Set `true` to let the backup create a missing directory on a prepared local copy disk. By default a missing local directory makes that copy fail. For SSH copies, leave this field out and create the directory on the remote host. |
-| `copies[].retention_count` | Integer 0–100000, `5` | Set `14` for an offsite copy with room for more versions than the primary archive location. Retention is independent at each destination. The default keeps five completed copies there and `0` keeps all. |
-| `copies[].min_free_space_mb` | Integer 0–1000000000, effective sync reserve | Set `2048` to require 2 GiB of free space in addition to the new archive's size at the copy destination. If omitted, the copy uses the job's effective sync reserve. |
+| `copies[].retention_count` | Integer 0–100000, `5` | Per destination, keep the newest completed archives. Set `14` for fourteen versions or `0` for all. Plain rsync ignores this setting. |
+| `copies[].min_free_space_mb` | Integer 0–1000000000, effective sync reserve | Set `2048` to require 2 GiB free before each plain rsync transfer. Archive copies require the reserve plus the new archive’s size. |
 | `copies[].connect_timeout_seconds` | Integer 1–300, `10` | For SSH, set `30` if an offsite connection over a slow link needs more time to establish. By default SSH allows 10 seconds for connection setup. |
-| `copies[].transfer_timeout_seconds` | Integer 1–86400, `3600` | For SSH, set `7200` when a large archive may take up to two hours to upload. By default there is a one-hour limit applied separately to each upload, remote preflight, verification, and retention operation. |
+| `copies[].transfer_timeout_seconds` | Integer 1–86400, `3600` | For SSH, set `7200` when a large archive may take up to two hours to upload. By default there is a one-hour limit applied separately to each upload, per-source rsync, remote preflight, verification, and retention operation. |
 | `required_mount` | Absolute host path, unset | Set `/mnt/backup-ssd` when a local copy must land on the SSD mounted there. The run rejects the path if the expected exact mountpoint is unavailable. Under Docker, also configure a sentinel. With this field omitted, the engine still checks mount coverage, and a configured sentinel can still verify the filesystem. |
 | `sentinel.path`, `sentinel.value` | Absolute host file and nonempty string, both required when `sentinel` is set | Use `sentinel: {path: /mnt/backup-ssd/.volume-id, value: ssd-01}` to identify the intended disk. The regular file must be on the same mount, outside writable backup directories, and contain the expected value with an optional final newline. Without it, native Linux can still verify an exact `required_mount`, and Docker rejects an explicit `required_mount` without a sentinel. |
 
@@ -745,6 +761,8 @@ sudo cmp -- "$restore_dir/file/hello.txt" "$restore_dir/tree/hello.txt"
 
 With basename layout, a single directory source appears at `<destination>/<basename>`. For production restores add the appropriate rsync ACL, xattr, and hardlink flags if these were preserved by the backup job.
 
+For a plain SSH copy, restore the selected file or subtree with rsync over SSH into an empty directory. Use the same relative path as in the local mirror and keep strict host key verification enabled.
+
 ### Local or remote archive
 
 List available archives and choose an exact file. For remote copies, run the following from the `remote-backup` example directory after setting up the SSH alias. Paste a full path returned by the first command.
@@ -820,7 +838,7 @@ Start with `docker compose ps`, `docker compose logs --tail=100 backup`, and `do
 | Unexpected directory tree | Compare `sources`, `destination`, and `preserve_path` with the [mirror layout](#mirror-layout-and-exclusions). Use dry-run output and validate the new layout before removing old files. |
 | `ARCHIVE_FAILED` or `ARCHIVE_VERIFICATION_FAILED` | Inspect GNU tar or gzip output, disk space, and the archive directory. Check existing completed archives using `gzip -t` and `tar -tzf`. |
 | SSH authentication or host key error | Run the strict SSH connection test in the [remote example](examples/remote-backup/README.md). Check that the key belongs to the dedicated user, the private key is mode 0600, and the verified server key matches the alias. |
-| `REMOTE_UNREACHABLE` or `COPY_FAILED` | Confirm DNS, port, firewall, remote dependencies, permissions, and free space. Look for an SSH exit 255 or timeout, or transfer/verification output. An SSH copy's local primary archive remains available. |
+| `REMOTE_UNREACHABLE` or `COPY_FAILED` | Confirm DNS, port, firewall, remote dependencies, permissions, and free space. Look for an SSH exit 255 or timeout, or transfer/verification output. The local mirror remains available. Check `/tmp` space for temporary compression. |
 | Database hook error or timeout | Run the same command inside its application container. Check credentials, destination permissions, command availability, timeout and that the previous dump is usable. |
 | Docker socket unavailable | For Docker-based hooks, check `docker compose exec backup docker version` and the optional socket bind and user access. File-only jobs use normal filesystem access. |
 | MQTT authentication or broker failure | Subscribe with a test account from the same network. Confirm broker address, CA, username, credential source, topic ACL and port. The job log warns on publish failure. |

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- SSH copies now support temporary tar.gz uploads by default and direct rsync with `compress: false`. Plain copies follow `sync.delete` per source. **Upgrade note** — SSH jobs stop writing to the implicit local archive directory. To keep that history going, set `archive.enabled: true` and specify the previous path in `archive.directory`. Existing archives stay in place.
 - Add a terminal configuration editor with guided scheduling, inheritance-aware job and service settings, validated atomic saves and timestamped backups. Run `docker compose run --rm configurator` with either runtime image or use `backupeverything-config.sh` on Linux. Recreate the backup service after saving.
 - Show save failures beside the editor prompt and check private staging permissions before writing. Set `BACKUP_CONFIG_DIR` in the main Compose deployments to store the configuration on a Linux filesystem when the checkout is on a Windows drive in WSL.
 - Publish modern and legacy runtime images to GHCR after CI passes on main. Keep one rollback image per profile, prune unreachable manifests and provide a Compose example for deploying either profile.

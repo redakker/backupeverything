@@ -6,14 +6,10 @@ jobs:
     sources: [/srv/backupeverything/remote-backup/source]
     destination: /srv/backupeverything/remote-backup/backups/documents
     force: true
-    archive:
-      enabled: true
-      directory: /srv/backupeverything/remote-backup/archives/documents
-      force: true
-      retention_count: 5
     copies:
       - name: offsite
         destination: backup@backup-server:/srv/backupeverything/remote
+        compress: true  # Set false for plain rsync of the mirror entries.
         connect_timeout_seconds: 10
         transfer_timeout_seconds: 3600
-        retention_count: 14
+        retention_count: 14  # Compressed copies only.

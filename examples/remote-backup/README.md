@@ -2,7 +2,9 @@
 
 Run the commands from this directory. The supplied `docker-compose.yaml` and `config.yaml` form the example deployment.
 
-At 03:00 the `documents` job mirrors `source` and keeps five local archives. It copies each verified archive to `backup-server`, an SSH alias, where the newest fourteen archives are kept. Prepare the local output mount directories before startup. The read-only source and `./ssh` must already exist.
+At 03:00 the `documents` job updates its local mirror and sends a verified tar.gz to the SSH alias `backup-server`. The server keeps the newest fourteen archives. The container needs space for one temporary archive in `/tmp` and removes it after the transfer. No local archive bind or `archive.force` setting is needed. Prepare the read-only source, `./ssh`, and the local output mount directories before startup.
+
+For plain files, set `compress: false` on `offsite`. Rsync copies each mirrored entry into the existing remote directory using the same relative path. The default `sync.delete: false` keeps extra files. Setting it to `true` also deletes remote-only files within each synchronized directory, subject to the exclusion rules. Dry runs skip SSH. Plain copies ignore `retention_count` and leave existing archives alone.
 
 Point the source bind at existing data or prepare an optional sample source.
 
@@ -31,7 +33,7 @@ Host backup-server
 
 ```bash
 chmod 0600 ssh/config ssh/known_hosts
-sudo install -d "/srv/backupeverything/remote-backup/"{backups,archives,logs}
+sudo install -d "/srv/backupeverything/remote-backup/"{backups,logs}
 docker compose up -d --build
 ```
 
@@ -43,6 +45,12 @@ docker compose exec backup backup --job documents
 docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'find /srv/backupeverything/remote -maxdepth 1 -name "documents_*.tar.gz" -print'
 ```
 
-A connection, transfer, or verification error leaves previous remote archives in place and the job reports partial. A separate local primary archive remains available.
+For plain rsync, check the sample with the following command.
+
+```bash
+docker compose exec -T backup ssh -o BatchMode=yes -o StrictHostKeyChecking=yes backup@backup-server 'cat /srv/backupeverything/remote/srv/backupeverything/remote-backup/source/example.txt'
+```
+
+The local mirror remains available after an SSH failure. The run reports `partial`. Previous remote archives remain available, while a plain rsync can leave some files updated before a failure.
 
 See the [main manual](../../README.md) for CLI exit codes, troubleshooting, and restore steps.

@@ -111,7 +111,7 @@ One device per instance. The 44 definitions comprise 19 instance sensors, 18 per
 | `total_jobs`, `enabled_jobs`, `disabled_jobs` | Counts from the configuration |
 | `running_jobs`, `successful_jobs`, `failed_jobs`, `overdue_jobs` | Enabled jobs running now, last completed successfully, last completed unsuccessfully, or overdue. Groups overlap. |
 | `last_execution`, `next_execution` | Latest completion and earliest upcoming start among enabled jobs |
-| `total_backup_size_bytes` | Sum of latest compressed primary archive lengths only when known for every enabled job. Excludes copies and mirror trees. |
+| `total_backup_size_bytes` | Sum of the latest verified tar.gz sizes when known for every enabled job. Each archive counts once, including temporary archives for SSH uploads. Mirror and plain rsync sizes are excluded. |
 | `successful_executions`, `failed_executions` | Sum of job counters, including disabled jobs. Distinct from counts of latest outcomes. |
 
 `statistics_available` is an additional protocol boolean. Health is `critical` for a failed, partial or interrupted result, an overdue job or an unavailable destination. Low space gives `warning`. Otherwise missing statistics, unavailable measurements of destination availability, uncertain deadlines or no enabled jobs give `unknown`. A job awaiting its first success gives `warning`. The remaining case is `healthy`. Only enabled jobs affect health.
@@ -125,7 +125,7 @@ One device per instance. The 44 definitions comprise 19 instance sensors, 18 per
 | `last_execution`, `last_successful_execution`, `last_failed_execution` | Most recent completion, full success and unsuccessful completion |
 | `next_execution`, `schedule` | Next planned start and five-field cron string in the configured time zone |
 | `last_duration_seconds` | Elapsed seconds for the last run |
-| `last_backup_size_bytes` | Verified primary tar.gz length, unknown for a mirror alone |
+| `last_backup_size_bytes` | Verified tar.gz size, including a temporary archive for SSH. Unknown if no archive was created. |
 | `last_transferred_bytes`, `last_transferred_files` | Logical bytes and regular files transferred across completed source rsyncs. Excludes copies and protocol overhead. Unknown if sync fails or the footer is unreadable. |
 | `backup_count` | Finalized primary archives matching retention rules. Unknown without an archive directory. |
 | `last_exit_code`, `last_error` | Job exit code and first safe error code string. Recovery after abrupt termination has no known exit code. |

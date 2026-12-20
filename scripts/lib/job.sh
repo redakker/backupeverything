@@ -7,9 +7,21 @@ discard_partial() {
     TEMP_FILE=
 }
 
+discard_staging() {
+    discard_partial
+    [[ -n ${TEMP_ARCHIVE_DIR:-} ]] || return 0
+    if path_without_links "$TEMP_ARCHIVE_DIR" &&
+        rm -f -- "$TEMP_ARCHIVE_DIR/$ARCHIVE_NAME" &&
+        rmdir -- "$TEMP_ARCHIVE_DIR"; then
+        TEMP_ARCHIVE_DIR=
+    else
+        log WARN "Could not remove temporary archive directory: $TEMP_ARCHIVE_DIR"
+    fi
+}
+
 job_exit() {
     local rc=$?
-    discard_partial
+    discard_staging
     if [[ ${REPORT_OPEN:-false} == true ]]; then
         record_error INTERNAL_ERROR execution "job exited before finalizing a status (exit $rc)"
         report_final failed || :
@@ -30,7 +42,7 @@ interrupt_job() {
         CHILD_PID=
     fi
     record_error JOB_INTERRUPTED execution 'backup interrupted by a signal'
-    discard_partial
+    discard_staging
     if [[ $REPORT_OPEN == true ]]; then report_final failed || :; fi
     exit "$rc"
 }
@@ -92,21 +104,29 @@ retention_for() {
 }
 
 transfer_copies() {
-    local copy name destination copied rc=0
+    local copy name destination copied reserve compress rc=0
     while IFS= read -r copy; do
         name=$(jq -r '.name' <<< "$copy")
         destination=$(jq -r '.destination' <<< "$copy")
         COPY_STAGE="copies/$name"
-        log INFO "Copying verified archive to $name ($destination)"
+        reserve=$(jq -r '.min_free_space_mb' <<< "$copy")
+        compress=$(jq -r '.compress' <<< "$copy")
         copied=false
-        if [[ $destination == /* ]]; then
-            destination=$(host_path "$destination")
-            copy_local "$destination" "$copy" "$(jq -r '.min_free_space_mb' <<< "$copy")" && copied=true
+        if [[ $compress == false ]]; then
+            log INFO "Syncing mirror entries to $name ($destination)"
+            copy_remote_files "$copy" "$destination" "$reserve" && copied=true
+        elif [[ $ARCHIVE_BYTES == null ]]; then
+            record_error COPY_FAILED "$COPY_STAGE" "no verified archive available for $name"
         else
-            copy_remote "$copy" "$destination" "$(jq -r '.min_free_space_mb' <<< "$copy")" && copied=true
+            log INFO "Copying verified archive to $name ($destination)"
+            if [[ $destination == /* ]]; then
+                copy_local "$(host_path "$destination")" "$copy" "$reserve" && copied=true
+            else
+                copy_remote "$copy" "$destination" "$reserve" && copied=true
+            fi
         fi
         if [[ $copied == true ]]; then
-            SUCCESSFUL_COPIES+=("$copy")
+            [[ $compress == false ]] || SUCCESSFUL_COPIES+=("$copy")
             copy_report "$name" success
         else
             copy_report "$name" failed
@@ -118,8 +138,9 @@ transfer_copies() {
 
 apply_retention() {
     local copy name destination rc=0
-    [[ -n $ARCHIVE_DIR ]] || return 0
-    retention_for "$ARCHIVE_DIR" "$(jq -c '.archive' <<< "$JOB")" archive || rc=1
+    if [[ -n $ARCHIVE_DIR ]]; then
+        retention_for "$ARCHIVE_DIR" "$(jq -c '.archive' <<< "$JOB")" archive || rc=1
+    fi
     for copy in "${SUCCESSFUL_COPIES[@]}"; do
         name=$(jq -r '.name' <<< "$copy")
         destination=$(jq -r '.destination' <<< "$copy")
@@ -143,8 +164,12 @@ execute_backup() {
     sync_sources apply || return 1
     if [[ -n $ARCHIVE_DIR ]]; then
         create_archive || return 1
-        transfer_copies || :
+    elif [[ $TEMP_ARCHIVE == true ]]; then
+        # A staging failure affects archive copies only. Plain SSH copies can still run.
+        create_archive || discard_partial
     fi
+    transfer_copies || :
+    discard_staging
     run_hooks post || return 1
     read_job_mounts || return 1
     apply_retention || :
@@ -179,23 +204,28 @@ preview_job() {
             record_fs_error archive
             ok=1
         fi
-        while IFS= read -r copy; do
-            name=$(jq -r '.name' <<< "$copy")
-            destination=$(jq -r '.destination' <<< "$copy")
-            if [[ $destination == /* ]]; then
-                destination=$(host_path "$destination")
-                log INFO "Would copy the new archive to $destination (size not yet known)"
-                if check_destination "$destination" "$copy" "$(jq -r '.min_free_space_mb' <<< "$copy")"; then
-                    preview_retention "$destination" "$copy" "copies/$name" || ok=1
-                else
-                    record_fs_error "copies/$name"
-                    ok=1
-                fi
-            else
-                log INFO "Would transfer to $destination over SSH and apply remote retention; remote checks deferred"
-            fi
-        done < <(jq -c '.copies[]' <<< "$JOB")
+    elif [[ $TEMP_ARCHIVE == true ]]; then
+        log INFO "Would create and verify one temporary tar.gz in $TEMP_ROOT and remove it after copying"
+        check_temp_storage || { record_fs_error archive; ok=1; }
     fi
+    while IFS= read -r copy; do
+        name=$(jq -r '.name' <<< "$copy")
+        destination=$(jq -r '.destination' <<< "$copy")
+        if [[ $destination == /* ]]; then
+            destination=$(host_path "$destination")
+            log INFO "Would copy the new archive to $destination (size not yet known)"
+            if check_destination "$destination" "$copy" "$(jq -r '.min_free_space_mb' <<< "$copy")"; then
+                preview_retention "$destination" "$copy" "copies/$name" || ok=1
+            else
+                record_fs_error "copies/$name"
+                ok=1
+            fi
+        elif [[ $(jq -r '.compress' <<< "$copy") == false ]]; then
+            log INFO "Would rsync mirror entries to $destination over SSH (per-source delete=$(jq -r '.sync.delete' <<< "$JOB")). Remote checks deferred"
+        else
+            log INFO "Would transfer a verified archive to $destination over SSH and apply remote retention. Remote checks deferred"
+        fi
+    done < <(jq -c '.copies[]' <<< "$JOB")
     return "$ok"
 }
 
@@ -210,9 +240,12 @@ run_job() {
     fi
     ERRORS='[]' COPY_REPORTS='[]' SUCCESSFUL_COPIES=()
     MIRROR=$(host_path "$(jq -r '.destination' <<< "$JOB")")
-    ARCHIVE_DIR=
-    if [[ $(jq -r '.archive.enabled' <<< "$JOB") == true ]]; then
+    ARCHIVE_DIR= TEMP_ARCHIVE_DIR= TEMP_ARCHIVE=false TEMP_ROOT=/tmp
+    if jq -e '.archive.enabled and .archive.directory' <<< "$JOB" >/dev/null; then
         ARCHIVE_DIR=$(host_path "$(jq -r '.archive.directory' <<< "$JOB")")
+    elif jq -e 'any(.copies[]; .compress != false)' <<< "$JOB" >/dev/null; then
+        TEMP_ARCHIVE=true
+        [[ -n $HOST_ROOT ]] || TEMP_ROOT=${TMPDIR:-/tmp}
     fi
     BACKUP_LOG_FILE='' LOG_FAILED=false TEMP_FILE='' CHILD_PID='' REPORT_OPEN=false
     ARCHIVE_BYTES=null ARCHIVE_SECONDS=null PRIMARY_FREE=null
@@ -245,6 +278,7 @@ run_job() {
 
     STARTED=$(timestamp) || return 2
     RUN_ID=$(make_run_id) || return 2
+    ARCHIVE_NAME=${JOB_NAME}_$RUN_ID.tar.gz
     START_SECONDS=$SECONDS
     LAST_SUCCESS=null
     if previous=$(read_report "$name"); then LAST_SUCCESS=$(jq -r '.last_success_at // "null"' <<< "$previous"); fi
@@ -270,7 +304,7 @@ run_job() {
         if [[ $LOG_FAILED == true ]]; then record_error INTERNAL_ERROR logging 'a write to the run log failed'; fi
         status=failed rc=1
     fi
-    discard_partial
+    discard_staging
     if ! report_final "$status"; then status=failed rc=1; fi
     if [[ $status == success ]]; then
         log INFO "Backup completed: $status ($((SECONDS-START_SECONDS))s)"

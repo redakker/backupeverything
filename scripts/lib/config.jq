@@ -60,10 +60,11 @@ def hook($f):
   | field($f; "continue_on_error"; boolean($f + ".continue_on_error"))
   | {timeout_seconds:300,continue_on_error:false} + .;
 def copy($f):
-  object($f; ["name","destination","force","required_mount","sentinel","retention_count",
+  object($f; ["name","destination","compress","force","required_mount","sentinel","retention_count",
                "min_free_space_mb","connect_timeout_seconds","transfer_timeout_seconds"])
   | .name |= identifier($f + ".name")
   | .destination |= string($f + ".destination")
+  | field($f; "compress"; boolean($f + ".compress"))
   | field($f; "force"; boolean($f + ".force"))
   | mount_fields($f)
   | field($f; "retention_count"; integer($f + ".retention_count"; 0; 100000))
@@ -72,6 +73,7 @@ def copy($f):
   | field($f; "transfer_timeout_seconds"; integer($f + ".transfer_timeout_seconds"; 1; 86400))
   | if (.destination | startswith("/")) then
       .destination |= data_path($f + ".destination")
+      | check($f + ".compress"; has("compress") | not; "compression selection applies only to SSH copies")
       | check($f; (has("connect_timeout_seconds") or has("transfer_timeout_seconds")) | not;
           "SSH timeouts apply only to remote copies")
       | mount_rules($f; .destination)
@@ -83,7 +85,7 @@ def copy($f):
       | check($f + ".force"; has("force") | not; "destination creation applies only to local copies")
       | (.destination | split(":")) as $remote
       | .destination = ($remote[0] + ":" + ($remote[1] | data_path($f + ".destination")))
-      | {connect_timeout_seconds:10,transfer_timeout_seconds:3600} + .
+      | {compress:true,connect_timeout_seconds:10,transfer_timeout_seconds:3600} + .
     end
   | {retention_count:5} + .;
 def sync($f):
@@ -119,10 +121,11 @@ def options($f):
 
 def derive_archive:
   . as $job
-  | if .archive.enabled then
+  | .copies |= map(.min_free_space_mb //= $job.sync.min_free_space_mb)
+  # An SSH copy must never implicitly opt the job into host archive storage.
+  | if .archive.enabled and (.archive.directory != null or all(.copies[]; (.destination // "") | startswith("/"))) then
       .archive |= (.directory //= ($job.destination + ".archives/" + $job.name)
                    | .min_free_space_mb //= $job.sync.min_free_space_mb)
-      | .copies |= map(.min_free_space_mb //= $job.sync.min_free_space_mb)
     else . end;
 
 def job($defaults):
@@ -144,9 +147,10 @@ def job($defaults):
       all(range($i+1; $sources|length); overlap($sources[$i].path; $sources[.].path) | not));
       "source paths overlap")
   | mount_rules($f; .destination)
-  | check($f + ".copies"; .archive.enabled or (.copies | length) == 0; "copies require archive.enabled")
+  | check($f + ".copies"; .archive.enabled or all(.copies[]; .destination | startswith("/") | not);
+      "local copies require archive.enabled")
   | derive_archive
-  | if .archive.enabled then .archive |= mount_rules($f + ".archive"; .directory) else . end;
+  | if .archive.enabled and .archive.directory then .archive |= mount_rules($f + ".archive"; .directory) else . end;
 
 def monitoring_defaults: {enabled:false,heartbeat_interval:60};
 def discovery_defaults: {enabled:false,discovery_prefix:"homeassistant"};
@@ -213,7 +217,7 @@ def local_write($job; $field; $path): {job:$job,field:$field,path:$path,write:tr
 def paths:
   [.jobs[] | .name as $job |
     local_write($job; "destination"; .destination),
-    (if .archive.enabled then local_write($job; "archive.directory"; .archive.directory) else empty end),
+    (if .archive.enabled and .archive.directory then local_write($job; "archive.directory"; .archive.directory) else empty end),
     (.copies[] | local_write($job; ("copies[" + .name + "].destination"); .destination)),
     (.sources[] | {job:$job,field:"sources",path:.path,write:false}),
     ([.sentinel.path, .archive.sentinel.path, .copies[].sentinel.path, .sources[].sentinel.path][] |

@@ -173,8 +173,9 @@ CONF
     [[ $output == *'MQTT publish failed'* ]]
 }
 
-@test "verified SSH copies use strict host keys and independent remote retention" {
-    mkdir "$TEST_ROOT/remote" "$TEST_ROOT/bin"
+start_ssh_fixture() {
+    export TMPDIR=$TEST_ROOT/tmp
+    mkdir "$TEST_ROOT/remote" "$TEST_ROOT/bin" "$TMPDIR"
     mkdir -p /run/sshd
     ssh-keygen -q -t ed25519 -N '' -f "$TEST_ROOT/host-key"
     ssh-keygen -q -t ed25519 -N '' -f "$TEST_ROOT/client-key"
@@ -213,9 +214,12 @@ SH
         if ssh -o StrictHostKeyChecking=yes root@test-backup true 2>/dev/null; then break; fi
         sleep .1
     done
-    run ssh -o StrictHostKeyChecking=yes root@test-backup true
-    if [[ $status != 0 ]]; then cat "$TEST_ROOT/sshd.log" >&2; return 1; fi
+    ssh -o StrictHostKeyChecking=yes root@test-backup true || { cat "$TEST_ROOT/sshd.log" >&2; return 1; }
     export ARCHIVES=$TEST_ROOT/out/local-archives REMOTE_DESTINATION="root@test-backup:$TEST_ROOT/remote"
+}
+
+@test "verified SSH copies use strict host keys and independent remote retention" {
+    start_ssh_fixture
     export LOCAL_COPY=$TEST_ROOT/out/independent
     yq -i '.jobs[0].archive = {"enabled":true,"directory":strenv(ARCHIVES),"retention_count":3,"force":true} |
         .jobs[0].copies = [{"name":"ssh","destination":strenv(REMOTE_DESTINATION),"retention_count":1},
@@ -237,4 +241,125 @@ SH
     [ "$(read_state '.errors[0].code')" = REMOTE_UNREACHABLE ]
     [ -f "${archives[0]}" ]
     [ "$(read_state '.copies[] | select(.name=="local") | .status')" = success ]
+}
+
+@test "compressed SSH copies keep history remotely and remove temporary files on success and failure" {
+    start_ssh_fixture
+    yq -i '.defaults.archive.enabled=true |
+        .jobs[0].copies = [{"name":"ssh","destination":strenv(REMOTE_DESTINATION),"retention_count":1}]' "$BACKUP_CONFIG"
+    for _ in 1 2; do
+        run "${BACKUP[@]}" --job documents
+        [ "$status" -eq 0 ]
+        [ ! -e "$TEST_ROOT/out/mirror.archives" ]
+        [ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]
+    done
+    local archives=("$TEST_ROOT"/remote/*.tar.gz)
+    [ "${#archives[@]}" -eq 1 ]
+    tar -xOzf "${archives[0]}" "${TEST_ROOT#/}/src/documents/note.txt" | cmp - "$TEST_ROOT/src/documents/note.txt"
+    : > "$TEST_ROOT/known_hosts"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 3 ]
+    [ "$(read_state '.copies[0].status')" = failed ]
+    [ "$(read_state '.errors[0].code')" = REMOTE_UNREACHABLE ]
+    [ -f "${archives[0]}" ]
+    [ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]
+}
+
+@test "plain SSH rsync sends only selected mirror entries and leaves remote archive history alone" {
+    start_ssh_fixture
+    mkdir -p "$TEST_ROOT/out/mirror" "$TEST_ROOT/remote/documents"
+    touch "$TEST_ROOT/out/mirror/unrelated" "$TEST_ROOT/remote/documents/remote-only"
+    touch "$TEST_ROOT/src/documents/excluded.tmp"
+    local old="$TEST_ROOT/remote/documents_2025-01-01_00-00-00_1735689600000000000_0123456789ab.tar.gz"
+    touch "$old" "${old/1735689600/1735689601}"
+    yq -i '.jobs[0].preserve_path=false | .jobs[0].exclude=["*.tmp"] |
+        .jobs[0].sources += [strenv(TEST_ROOT)+"/src/file with spaces"] |
+        .jobs[0].copies = [{"name":"files","destination":strenv(REMOTE_DESTINATION),"compress":false,"retention_count":1}]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 0 ]
+    cmp "$TEST_ROOT/src/documents/note.txt" "$TEST_ROOT/remote/documents/note.txt"
+    cmp "$TEST_ROOT/src/file with spaces" "$TEST_ROOT/remote/file with spaces"
+    [ -f "$TEST_ROOT/remote/documents/remote-only" ]
+    [ ! -e "$TEST_ROOT/remote/documents/excluded.tmp" ]
+    [ ! -e "$TEST_ROOT/remote/unrelated" ]
+    [ ! -e "$TEST_ROOT/out/mirror.archives" ]
+    [ -f "$old" ]
+    jq -e '.archive_size_bytes==null and .copies==[{"name":"files","status":"success"}]' "$BACKUP_STATE_DIR/jobs/documents.json"
+}
+
+@test "both SSH modes preview without writing, compressing or contacting the server" {
+    yq -i '.jobs[0].copies=[{"name":"files","destination":"backup@invalid:/files","compress":false},
+        {"name":"offsite","destination":"backup@invalid:/archives","compress":true}]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents --dry-run
+    [ "$status" -eq 0 ]
+    [[ $output == *'Would rsync'*'backup@invalid:/files'* && $output == *'temporary'*'backup@invalid:/archives'* ]]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+    [ ! -e "$BACKUP_STATE_DIR" ]
+}
+
+@test "plain SSH delete stays in each mirrored directory and refuses symlink targets" {
+    start_ssh_fixture
+    local remote="$TEST_ROOT/remote$TEST_ROOT/src"
+    mkdir -p "$remote/documents" "$TEST_ROOT/outside"
+    touch "$remote/documents/old" "$remote/documents/keep.tmp" "$remote/sibling" "$TEST_ROOT/outside/keep"
+    yq -i '.jobs[0].sync.delete=true | .jobs[0].exclude=["*.tmp"] |
+        .jobs[0].sources += [strenv(TEST_ROOT)+"/src/file with spaces"] |
+        .jobs[0].copies=[{"name":"files","destination":strenv(REMOTE_DESTINATION),"compress":false}]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 0 ]
+    [ ! -e "$remote/documents/old" ]
+    [ -f "$remote/documents/keep.tmp" ]
+    [ -f "$remote/sibling" ]
+    cmp "$TEST_ROOT/src/documents/note.txt" "$remote/documents/note.txt"
+    cmp "$TEST_ROOT/src/file with spaces" "$remote/file with spaces"
+    mv "$remote" "$remote.saved"
+    ln -s "$TEST_ROOT/outside" "$remote"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 3 ]
+    [ "$(read_state '.errors[0].code')" = DESTINATION_NOT_WRITABLE ]
+    [ -f "$TEST_ROOT/outside/keep" ]
+    [ ! -e "$TEST_ROOT/outside/documents" ]
+}
+
+@test "temporary compression failure still permits plain SSH copies and post commands" {
+    start_ssh_fixture
+    printf '#!/bin/sh\nexit 1\n' > "$TEST_ROOT/bin/tar"
+    chmod +x "$TEST_ROOT/bin/tar"
+    yq -i '.jobs[0].preserve_path=false | .jobs[0].post_commands=["touch "+strenv(TEST_ROOT)+"/post"] |
+        .jobs[0].copies=[{"name":"zipped","destination":strenv(REMOTE_DESTINATION)},
+        {"name":"files","destination":strenv(REMOTE_DESTINATION)+"-plain","compress":false}]' "$BACKUP_CONFIG"
+    mkdir "$TEST_ROOT/remote-plain"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 3 ]
+    [ "$(read_state '.errors[0].code')" = ARCHIVE_FAILED ]
+    [ "$(read_state '.copies[0].status')" = failed ]
+    [ "$(read_state '.copies[1].status')" = success ]
+    cmp "$TEST_ROOT/src/documents/note.txt" "$TEST_ROOT/remote-plain/documents/note.txt"
+    [ -f "$TEST_ROOT/post" ]
+    [ -z "$(find "$TMPDIR" -mindepth 1 -print -quit)" ]
+}
+
+@test "interrupting SSH removes the verified private staging file and leaves the mirror" {
+    mkdir "$TEST_ROOT/bin" "$TEST_ROOT/tmp"
+    # Pause at the external SSH boundary after real compression and verification.
+    cat > "$TEST_ROOT/bin/ssh" <<'SH'
+#!/bin/sh
+echo ready > "$TEST_ROOT/ssh-started"
+exec sleep 60
+SH
+    chmod +x "$TEST_ROOT/bin/ssh"
+    yq -i '.jobs[0].preserve_path=false |
+        .jobs[0].copies=[{"name":"offsite","destination":"backup@invalid:/store"}]' "$BACKUP_CONFIG"
+    TMPDIR="$TEST_ROOT/tmp" PATH="$TEST_ROOT/bin:$PATH" "${BACKUP[@]}" --job documents > "$TEST_ROOT/log" 2>&1 3>&- &
+    TEST_JOB=$!
+    wait_for_file "$TEST_ROOT/ssh-started"
+    local staged=("$TEST_ROOT"/tmp/*/*.tar.gz) rc=0
+    [ "$(stat -c %a "${staged[0]%/*}")" = 700 ]
+    tar -xOzf "${staged[0]}" documents/note.txt | cmp - "$TEST_ROOT/src/documents/note.txt"
+    kill -TERM "$TEST_JOB"
+    wait "$TEST_JOB" || rc=$?
+    TEST_JOB=
+    [ "$rc" -eq 143 ]
+    [ -z "$(find "$TEST_ROOT/tmp" -mindepth 1 -print -quit)" ]
+    cmp "$TEST_ROOT/out/mirror/documents/note.txt" "$TEST_ROOT/src/documents/note.txt"
 }

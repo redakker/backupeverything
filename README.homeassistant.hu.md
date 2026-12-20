@@ -111,7 +111,7 @@ A Home Assistant példányonként egy eszközt hoz létre. A 44 szenzortípusbó
 | `total_jobs`, `enabled_jobs`, `disabled_jobs` | Az összes, az engedélyezett és a letiltott feladatok száma |
 | `running_jobs`, `successful_jobs`, `failed_jobs`, `overdue_jobs` | Hány engedélyezett feladat fut, zárult legutóbb sikerrel vagy hibával, illetve van késésben. A csoportok átfedhetik egymást. |
 | `last_execution`, `next_execution` | Az engedélyezett feladatok közül a legutóbbi befejezés és a legközelebbi tervezett indulás |
-| `total_backup_size_bytes` | A legutóbbi elsődleges tömörített archívumok együttes mérete, ha minden engedélyezett feladatnál ismert. A másolatok és a tükrök nem számítanak bele. |
+| `total_backup_size_bytes` | A legutóbbi ellenőrzött tar.gz fájlok összmérete, ha minden engedélyezett feladatnál ismert. Minden archívum egyszer számít bele, az SSH-s feltöltéshez készült ideiglenes fájl is. A tükrök és a tömörítés nélküli másolatok mérete kimarad. |
 | `successful_executions`, `failed_executions` | A feladatok futásszámlálóinak összege, a letiltottakéval együtt. Egyetlen feladatnak több hibás futása is lehet. |
 
 A protokollban a `statistics_available` logikai mező külön jelzi, hogy elérhető-e a statisztika. A `health` értéke `critical`, ha valamelyik feladat hibával, részleges eredménnyel vagy megszakítással zárult, késik, vagy valamelyik cél nem érhető el. Kevés szabad helynél `warning` az állapot. Ha egyik sem áll fenn, de hiányzik a statisztika, bizonytalan a cél elérhetősége vagy a határidő, esetleg nincs engedélyezett feladat, az eredmény `unknown`. Ha még van olyan feladat, amelyik egyszer sem sikerült, `warning` jelenik meg. Minden más esetben `healthy`. Az értékelésbe csak az engedélyezett feladatok számítanak bele.
@@ -125,7 +125,7 @@ A protokollban a `statistics_available` logikai mező külön jelzi, hogy elérh
 | `last_execution`, `last_successful_execution`, `last_failed_execution` | A legutóbbi befejezés, teljes siker és sikertelen futás időpontja |
 | `next_execution`, `schedule` | A következő indulás és az ötmezős cron-kifejezés a beállított időzóna szerint |
 | `last_duration_seconds` | A legutóbbi futás hossza másodpercben |
-| `last_backup_size_bytes` | Az ellenőrzött elsődleges tar.gz fájl mérete. Ha csak tükör készül, ismeretlen. |
+| `last_backup_size_bytes` | Az ellenőrzött tar.gz fájl mérete akkor is, ha csak az SSH-s feltöltés idejére készült. Ha nem készült archívum, az érték ismeretlen. |
 | `last_transferred_bytes`, `last_transferred_files` | A sikeresen befejezett forrásoldali rsync műveletek során átvitt normál fájlok összesített logikai mérete bájtban és a fájlok száma. A másolatok és a protokoll többletforgalma kimaradnak. Sikertelen szinkronizálás vagy nem értelmezhető rsync-összesítés esetén ismeretlen. |
 | `backup_count` | A megőrzési szabály névmintájának megfelelő kész elsődleges archívumok száma. Archívumkönyvtár nélkül ismeretlen. |
 | `last_exit_code`, `last_error` | Kilépési kód és az első, biztonságosan közzétehető szöveges hibakód. Kényszerített leállás után a kilépési kód nem állapítható meg. |
