@@ -6,3 +6,4 @@
 !tests/
 !tests/**
 !backupeverything-config.sh
+**/data/ssh/

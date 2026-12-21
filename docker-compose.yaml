@@ -42,12 +42,12 @@ services:
       NO_COLOR:
       BACKUP_HOST_ROOT: "${BACKUP_HOST_ROOT:-/}"
     volumes:
+      - ./data:/data
       - type: bind
         source: "${BACKUP_CONFIG_DIR:-.}"
         target: /config
         bind:
           create_host_path: false
-    network_mode: none
     read_only: true
     tmpfs: [/tmp]
     security_opt: ["no-new-privileges:true"]
@@ -55,6 +55,7 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     healthcheck:
       disable: true
+    logging: {driver: "none"}
     stdin_open: true
     tty: true
     restart: "no"

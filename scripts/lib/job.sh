@@ -96,7 +96,7 @@ retention_for() {
             reject_nested_mounts "$destination" &&
             prune_archives "$destination" "$JOB_NAME" "$keep"; then return 0; fi
     else
-        prepare_ssh "$options" "$destination"
+        COPY_STAGE=$stage prepare_ssh "$options" "$destination" || return 1
         if remote_command prune "$keep"; then return 0; fi
     fi
     record_error RETENTION_FAILED "$stage" "could not apply archive retention at $destination"

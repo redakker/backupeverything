@@ -214,3 +214,32 @@ YAML
     [ "$status" -eq 0 ]
     check_mirror documents
 }
+
+@test "image-only editor and backup containers share managed keys on the existing data bind" {
+    mkdir "$TEST_ROOT/data" "$TEST_ROOT/bin"
+    touch "$TEST_ROOT/args"
+    cat > "$TEST_ROOT/bin/ssh-keyscan" <<'SH'
+#!/bin/sh
+printf 'vault %s\n' "$(cat /fixture/server.pub)"
+SH
+    cat > "$TEST_ROOT/bin/ssh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> /fixture/args
+case "$*" in *' preflight '*) exit 43 ;; esac
+SH
+    printf '#!/bin/sh\nexit 0\n' > "$TEST_ROOT/bin/ssh-copy-id"
+    chmod +x "$TEST_ROOT"/bin/*
+    local -a shared=(--network none -v "$TEST_ROOT:/fixture" -v "$TEST_ROOT/data:/data"
+        -e PATH=/fixture/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin)
+    docker run --rm --network none -v "$TEST_ROOT:/fixture" "$IMAGE" ssh-keygen -q -t ed25519 -N '' -f /fixture/server
+    run docker run --rm -i "${shared[@]}" -v "$TEST_ROOT:/config" --read-only --tmpfs /tmp \
+        --entrypoint /usr/local/bin/backup-config "$IMAGE" <<< $'10\n2\noffsite\nvault\n\nbackupuser\ny\ny\n0\n6\n1\n11\na\n2\nnightly\n1\n/store\n0\n0\n0\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'Passwordless SSH authentication verified'*'Configuration saved'* ]]
+    run docker run --rm "${shared[@]}" "${volumes[@]}" "$IMAGE" backup --job documents
+    [ "$status" -eq 3 ]
+    [[ $output == *DESTINATION_NOT_WRITABLE* ]]
+    grep ' preflight ' "$TEST_ROOT/args" | grep -F '/data/ssh/offsite/id_ed25519' |
+        grep -F '/data/ssh/offsite/known_hosts' | grep -F 'backupuser@vault'
+    check_mirror documents
+}

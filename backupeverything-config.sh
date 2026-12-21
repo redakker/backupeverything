@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # jq filters passed to change use jq variables, never shell expansion.
 # shellcheck disable=SC2016
-# Interactive configuration editor. Only the engine's read-only config and
-# filesystem libraries are loaded. The job runner is never sourced.
+# Interactive configuration editor. The job runner is never sourced.
+set +x
 set -uo pipefail
 umask 077
 
@@ -91,8 +91,8 @@ delegate() {
     image=$(setting BACKUP_IMAGE) || fail "Export a literal BACKUP_IMAGE to resolve .env." 3
     image=${image:-ghcr.io/redakker/backupeverything:latest-legacy}
     [[ $image =~ ^[a-zA-Z0-9][a-zA-Z0-9._/@:-]*$ ]] || fail "Invalid BACKUP_IMAGE. Export a trusted image reference." 3
-    [[ $directory != / && $directory != *,* && $directory != *\"* ]] ||
-        fail "Use a dedicated Docker configuration directory without commas or quotes." 3
+    [[ $directory != / && $directory != *,* && $directory != *\"* && $directory != *:* ]] ||
+        fail "Use a dedicated Docker configuration directory without commas, colons or quotes." 3
     if ! docker image inspect "$image" >/dev/null 2>&1; then
         confirm "Cannot find $image locally. Pull this image?" || exit 3
         docker pull "$image" || fail "Check Docker daemon access and the configured image." 3
@@ -100,9 +100,12 @@ delegate() {
     [[ -t 0 && -t 1 ]] && flags+=(-t)
     [[ $color == no ]] && args+=(--no-color)
     ui_info "Starting the editor in $image."
-    exec docker run --rm "${flags[@]}" --network none --no-healthcheck --user "$(id -u):$(id -g)" \
+    [[ ! -L $directory/data ]] || fail "The data directory must not be a symlink." 3
+    exec docker run --rm "${flags[@]}" --no-healthcheck --log-driver none \
+        --read-only --tmpfs /tmp --security-opt no-new-privileges --cap-drop ALL \
+        --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER \
         -e "TERM=${TERM:-xterm}" -e NO_COLOR -e "BACKUP_HOST_ROOT=$tree" \
-        --mount "type=bind,src=$directory,dst=/config" \
+        --mount "type=bind,src=$directory,dst=/config" -v "$directory/data:/data" \
         --entrypoint /usr/local/bin/backup-config "$image" --config "/config/${file##*/}" "${args[@]}"
 }
 
@@ -112,7 +115,7 @@ local_tools() {
         command -v "$tool" >/dev/null || return 1
     done
     [[ $(yq --version 2>/dev/null) == *mikefarah/yq*'version v4.'* &&
-       -r $LIB/config.jq && -r $LIB/config.sh && -r $LIB/filesystem.sh && -r $LIB/../backup.sh &&
+       -r $LIB/config.jq && -r $LIB/config.sh && -r $LIB/filesystem.sh && -r $LIB/ssh.sh && -r $LIB/../backup.sh &&
        -f /usr/share/zoneinfo/UTC ]] || return 1
     yq -N -p=json -o=yaml -P '.' <<< '{"jobs":[]}' >/dev/null 2>&1 || return 1
     inspect draft <<< '{"jobs":[]}' 2>/dev/null | jq -e '.defaults.sync and .jobs==[]' >/dev/null
@@ -144,6 +147,8 @@ backend_setup() {
     source "$LIB/config.sh" || exit 3
     # shellcheck source=scripts/lib/filesystem.sh
     source "$LIB/filesystem.sh" || exit 3
+    # shellcheck source=scripts/lib/ssh.sh
+    source "$LIB/ssh.sh" || exit 3
     if [[ $tree == '?' ]]; then
         ui_info "Cannot resolve BACKUP_HOST_ROOT. Host filesystem hints are disabled."
     elif [[ $tree != / ]]; then
@@ -164,6 +169,7 @@ cleanup_candidate() {
 cleanup() {
     cleanup_candidate
     if [[ -n $work ]]; then
+        if [[ -d $work/.ssh ]]; then rmdir -- "$work/.ssh"; fi
         rm -f -- "$work"/{original,generated,removed,errors,check}
         rmdir -- "$work"
     fi
@@ -365,10 +371,13 @@ show_values() {
           else "built-in default" end)] | @tsv' --args "$@" <<< "$view")
 }
 
+has_changes() { [[ $draft != "$original" || ${#removed_ssh[@]} -gt 0 ]]; }
+
 changes() {
     local mark path description shade
     ui_section "CONFIGURATION CHANGES"
-    if [[ $draft == "$original" ]]; then ui_info "No changes."; return; fi
+    if ! has_changes; then ui_info "No changes."; return; fi
+    for path in "${removed_ssh[@]}"; do ui_warning "Saving removes the local SSH files for '$path'."; done
     while IFS=$'\t' read -r mark path description; do
         case $mark in +) shade=$green ;; -) shade=$red ;; *) shade=$orange ;; esac
         printf ' %s%s %s%s  %s\n' "$shade" "$mark" "$path" "$reset" "$description"
@@ -464,6 +473,7 @@ commit_file() {
         fail "Replacement completed but verification failed. Inspect $file and ${backup_path:-the new file} before using it."
     fi
     baseline=$saved original=$draft
+    remove_saved_ssh_files
 }
 
 apply_help() {
@@ -509,7 +519,7 @@ verify_private_stage() {
 
 save() {
     local result
-    if [[ $original == "$draft" && $baseline != absent ]]; then ui_info "Configuration unchanged."; return; fi
+    if [[ $baseline != absent ]] && ! has_changes; then ui_info "Configuration unchanged."; return; fi
     save_error="Check directory access, file ownership, permissions and filesystem support."
     if [[ $container == yes ]]; then
         local mount
@@ -642,8 +652,12 @@ field() {
                             ui_error "Use an absolute path without . or .. segments. Data paths cannot be /."; continue
                         fi
                         [[ $kind == secret ]] || path_hint "$answer" "$kind" ;;
-                    remote)
-                        [[ $answer != /* ]] || { ui_error "Use user@host:/absolute/path."; continue; } ;;
+                    remote|remote_path)
+                        if [[ $(at "${key%.destination}.connection") != null ]]; then
+                            [[ $answer == /* ]] || { ui_error 'Use an absolute remote path.'; continue; }
+                        else
+                            [[ $answer != /* ]] || { ui_error "Use user@host:/absolute/path."; continue; }
+                        fi ;;
                     level)
                         case ${answer,,} in
                             1|debug) answer=debug ;; 2|info) answer=info ;; 3|warn) answer=warn ;; 4|error) answer=error ;;
@@ -698,6 +712,7 @@ form() {
         case $kind in
             protection) transaction mount_editor "$prefix" ;;
             auth) transaction authentication ;;
+            connection) transaction choose_copy_connection "$prefix" ;;
             enable_mqtt) transaction enable_mqtt ;;
             *) required=no
                [[ $kind == *! ]] && required=yes
@@ -887,7 +902,7 @@ archive_editor() {
     form 'Archive settings' "$1.archive" 'enabled|Create archives|bool' 'directory|Directory|directory' \
         'format|Archive format|format' "$force_control" "$retention_control" "$reserve_control" "$mount_control" || return 1
     if [[ $(value "$1.archive.enabled") == false ]] &&
-        at "$1.copies" "$view" | jq -e 'any(.[]?; .destination | startswith("/"))' >/dev/null; then
+        at "$1.copies" "$view" | jq -e 'any(.[]?; .connection==null and (.destination | startswith("/")))' >/dev/null; then
         ui_warning 'Local copies require archiving. Enable it or remove local copies before saving.'
     fi
 }
@@ -947,31 +962,267 @@ short_item() {
     fi
     if [[ $compact == yes && $(at "$key" | jq length) == 1 ]]; then put "$key" "$(at "$key.$member")"; fi
 }
+ssh_storage() {
+    configure_runtime || return 1
+    if [[ $container == yes && $(findmnt -rn -T "$DATA_DIR" -o TARGET) != "$DATA_DIR" ]]; then
+        ui_error "Mount the persistent data directory at $DATA_DIR before managing SSH connections."
+        return 1
+    fi
+}
+
+ssh_list() {
+    ui_section 'Configured SSH connections'
+    printf '%-20s %-32s %-6s %s\n' NAME HOST PORT USERNAME
+    local name host port user
+    while IFS=$'\t' read -r name host port user; do
+        printf '%-20s %-32s %-6s %s\n' "$name" "$host" "$port" "$user"
+    done < <(jq -r '.ssh_connections//{} | to_entries[] | [.key,.value.host,(.value.port//22),.value.username]|@tsv' <<< "$draft")
+}
+
+ssh_select() {
+    local mode=${1:-existing} name label count=0
+    local -a names=()
+    ui_section 'Select SSH connection'
+    while IFS=$'\t' read -r name label; do
+        names+=("$name")
+        option "$((++count))" "$name ($label)"
+    done < <(jq -r '.ssh_connections//{} | to_entries[] |
+        [.key, "\(.value.username)@\(.value.host):\(.value.port//22)"] | @tsv' <<< "$draft")
+    if [[ $mode == copy ]]; then
+        option "$((count+1))" 'Create new SSH connection'
+        ui_info 'For legacy SSH, enter user@host:/absolute/path directly.'
+    elif (( !count )); then ui_info 'No SSH connections configured.'; return 1; fi
+    option 0 Back
+    prompt 'Select >'
+    case $answer in 0|:b|:c) return 1 ;; esac
+    if number_ok "$answer" 1 "$count"; then selected_ssh=${names[10#$answer-1]}
+    elif [[ $mode == copy && $answer == "$((count+1))" ]]; then ssh_add
+    elif [[ $mode == copy && $answer == *@*:/* ]]; then selected_ssh=
+    else invalid; return 1; fi
+}
+
+# Link a freshly generated pair into place without replacing an existing key.
+ssh_generate() (
+    local tmp
+    tmp=$(mktemp -d -- "$SSH_DIR/.new.XXXXXXXX") || return 1
+    trap 'rm -f -- "$tmp/key" "$tmp/key.pub"; rmdir -- "$tmp"' EXIT
+    ssh-keygen -q -t ed25519 -N '' -C "backupeverything-$1" -f "$tmp/key" </dev/null &&
+        [[ $(stat -c %a -- "$tmp/key") == 600 ]] &&
+        ln -T -- "$tmp/key" "$SSH_KEY" && ln -T -- "$tmp/key.pub" "$SSH_KEY.pub"
+)
+
+ssh_key_pair() {
+    if [[ ! -e $SSH_KEY ]]; then
+        [[ ! -e $SSH_KEY.pub ]] || return 1
+        ssh_generate "$1" || return 1
+    fi
+    # Recover an interrupted install without ever replacing the private key.
+    local public
+    public=$(ssh-keygen -y -P '' -f "$SSH_KEY") || return 1
+    [[ $public == 'ssh-ed25519 '* ]] || return 1
+    if [[ ! -e $SSH_KEY.pub ]]; then
+        (set -C; printf '%s\n' "$public" > "$SSH_KEY.pub") || return 1
+    fi
+    # ssh-copy-id would install every line in this file.
+    awk -v key="$public" 'BEGIN {split(key,k)} NR!=1 || $1!=k[1] || $2!=k[2] {bad=1}
+        END {exit (bad || NR!=1)}' "$SSH_KEY.pub"
+}
+
+ssh_trust_host() {
+    local host=$1 port=$2 label=$1 key fingerprint
+    [[ $port == 22 ]] || label="[$host]:$port"
+    # Pin a single key. Reconstruct the host field ourselves and discard scan comments.
+    key=$(ssh-keyscan -T 10 -p "$port" -t ed25519,ecdsa,rsa "$host" 2>/dev/null |
+        awk '$3 ~ /^[A-Za-z0-9+\/=]+$/ {keys[$2]=$2 " " $3}
+            END {
+                if ("ssh-ed25519" in keys) print keys["ssh-ed25519"]
+                else if ("ecdsa-sha2-nistp256" in keys) print keys["ecdsa-sha2-nistp256"]
+                else if ("ecdsa-sha2-nistp384" in keys) print keys["ecdsa-sha2-nistp384"]
+                else if ("ecdsa-sha2-nistp521" in keys) print keys["ecdsa-sha2-nistp521"]
+                else if ("ssh-rsa" in keys) print keys["ssh-rsa"]
+                else exit 1
+            }') || { ui_error 'Cannot obtain an SSH host key. Check the hostname, port and network.'; return 1; }
+    fingerprint=$(ssh-keygen -E sha256 -lf - <<< "$key") || { ui_error 'Invalid SSH host key.'; return 1; }
+    ui_info "SSH host key for $label  $fingerprint"
+    if [[ -e $SSH_KNOWN ]]; then
+        if ! cmp -s -- "$SSH_KNOWN" <(printf '%s %s\n' "$label" "$key"); then
+            ui_error 'SSH host key changed or the endpoint differs. Verify the server identity before updating the trusted key.'
+            return 1
+        fi
+        return 0
+    fi
+    ui_info 'Compare this fingerprint with the server console or ask its administrator over a trusted channel.'
+    confirm 'Does the fingerprint match? Trust this host key?' || return 1
+    (set -C; printf '%s %s\n' "$label" "$key" > "$SSH_KNOWN") ||
+        { ui_error 'Cannot save the approved host key.'; return 1; }
+}
+
+ssh_probe() {
+    local name=$1 server=$2 path=${3:-} connect=${4:-10} diagnostic rc
+    ssh_storage || return 1
+    managed_ssh "$name" "$server" "$connect" || { ui_error "$SSH_ERROR"; return 1; }
+    local -a cmd=(timeout -k 5 "$((connect+10))" ssh "${SSH_FLAGS[@]}" -- "$SSH_HOST")
+    if [[ -n $path ]]; then
+        diagnostic=$("${cmd[@]}" bash -s -- check "$path" < "$LIB/remote.sh" 2>&1)
+        rc=$?
+    else
+        diagnostic=$("${cmd[@]}" true </dev/null 2>&1)
+        rc=$?
+    fi
+    if (( rc )); then
+        ssh_failure "$name" "$rc" "$diagnostic"
+        ui_error "$SSH_ERROR"
+        return 1
+    fi
+    if [[ -n $path ]]; then ui_success 'Remote destination is accessible and writable.'
+    else ui_success 'Passwordless SSH authentication verified.'; fi
+}
+
+ssh_add() {
+    local name host port user server tool
+    prompt 'Connection name >'
+    case $answer in :c|:b) return 1 ;; esac
+    name=$answer
+    if ! [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ ]]; then
+        ui_error 'Use 1-63 ASCII letters, digits, _ or -, starting with a letter or digit.'; return 1
+    fi
+    if jq -e --arg n "$name" '.ssh_connections[$n]!=null' <<< "$draft" >/dev/null ||
+        [[ " ${removed_ssh[*]} " == *" $name "* ]]; then
+        ui_error 'Connection name already in use or pending removal.'; return 1
+    fi
+    prompt 'Remote hostname or IP address >'
+    case $answer in :c|:b) return 1 ;; esac
+    host=$answer
+    prompt 'Remote SSH port [22] >'
+    case $answer in :c|:b) return 1 ;; esac
+    port=${answer:-22}
+    number_ok "$port" 1 65535 || { ui_error 'Use an SSH port between 1 and 65535.'; return 1; }
+    port=$((10#$port))
+    prompt 'Remote username >'
+    case $answer in :c|:b) return 1 ;; esac
+    user=$answer
+    server=$(jq -cn --arg n "$name" --arg h "$host" --arg u "$user" --argjson p "$port" \
+        '{($n):{host:$h,username:$u,port:$p}}' | inspect ssh_connections 2>/dev/null | jq -ce '.[]') ||
+        { ui_error 'Invalid SSH host or username.'; return 1; }
+    for tool in ssh ssh-keygen ssh-keyscan ssh-copy-id timeout; do
+        command -v "$tool" >/dev/null || { ui_error "Missing required tool $tool."; return 1; }
+    done
+    ssh_storage && check_original || return 1
+    ssh_paths "$name" create || { ui_error "$SSH_ERROR"; return 1; }
+    ssh_key_pair "$name" || { ui_error 'Cannot create or verify the dedicated ED25519 key pair. Check existing files.'; return 1; }
+    ssh_trust_host "$host" "$port" || return 1
+    managed_ssh "$name" "$server" || { ui_error "$SSH_ERROR"; return 1; }
+    # ssh-copy-id needs scratch space under ~/.ssh even in the read-only editor image.
+    mkdir -p -- "$work/.ssh" || return 1
+    ui_section 'SSH Authentication Setup'
+    ui_info "You may need the remote user's password once to install the public key."
+    ui_info 'BackupEverything does not read, store, or log your password.'
+    ui_info 'The standard SSH client handles the prompt directly. The container does not store your password.'
+    ui_info 'Future backups use the dedicated key. Cancelling later cannot revoke a key already installed.'
+    confirm 'Continue with SSH setup?' || return 1
+    if ! (unset SSH_AUTH_SOCK SSH_ASKPASS DISPLAY; HOME=$work SSH_ASKPASS_REQUIRE=never \
+        ssh-copy-id -i "$SSH_KEY.pub" "${SSH_OPTIONS[@]}" "$SSH_HOST"); then
+        ui_error 'Public key installation failed. Verify any host key change independently before retrying.'
+        ui_info "If password login is disabled, ask the remote administrator to authorize $SSH_KEY.pub."
+        return 1
+    fi
+    ui_success 'Public key installed.'
+    ssh_probe "$name" "$server" || return 1
+    change --arg n "$name" --argjson server "$server" '.ssh_connections[$n]=$server'
+    selected_ssh=$name
+    ui_success 'SSH connection added to the draft. Choose Save configuration to keep it.'
+}
+
+ssh_remove() {
+    ssh_select || return 1
+    if jq -e --arg n "$selected_ssh" 'any((.defaults,.jobs[]) | .copies[]?; .connection==$n)' <<< "$draft" >/dev/null; then
+        ui_error 'Connection is in use. Remove references in jobs and defaults first.'; return 1
+    fi
+    ssh_storage || return 1
+    ssh_paths "$selected_ssh" remove || { ui_error "$SSH_ERROR"; return 1; }
+    ui_warning "Saving will remove '$selected_ssh' from YAML and id_ed25519, id_ed25519.pub and known_hosts from $SSH_DIR."
+    ui_warning "This does not revoke the remote key. Remove it separately from the remote user's authorized_keys."
+    confirm 'Remove this local SSH connection?' || return 1
+    removed_ssh+=("$selected_ssh")
+    change --arg n "$selected_ssh" 'del(.ssh_connections[$n])'
+    ui_info 'Removal pending. Save the draft to apply it.'
+}
+
+# Called only after a successful, locked configuration replacement.
+remove_saved_ssh_files() {
+    local name
+    for name in "${removed_ssh[@]}"; do
+        if ssh_paths "$name" remove && rm -f -- "$SSH_KEY" "$SSH_KEY.pub" "$SSH_KNOWN"; then
+            if [[ -d $SSH_DIR ]]; then rmdir -- "$SSH_DIR" 2>/dev/null || ui_warning "Other files left in $SSH_DIR."; fi
+            ui_success "Removed local SSH connection '$name'."
+        else ui_warning "Configuration saved. Check remaining files for '$name' manually."; fi
+    done
+    removed_ssh=()
+}
+
+ssh_menu() {
+    local selected_ssh
+    while :; do
+        ui_section 'SSH Connections'
+        option 1 'List SSH connections'; option 2 'Add SSH connection'
+        option 3 'Test SSH connection'; option 4 'Remove SSH connection'
+        option 0 Back
+        prompt 'Select >'
+        case $answer in
+            1) ssh_list ;;
+            2) ssh_add ;;
+            3) ssh_select && ssh_probe "$selected_ssh" "$(jq -c --arg n "$selected_ssh" '.ssh_connections[$n]' <<< "$draft")" ;;
+            4) ssh_remove ;;
+            0|:b|:c) return 0 ;;
+            *) invalid ;;
+        esac
+    done
+}
+
+choose_copy_connection() {
+    local key=$1 selected_ssh
+    ssh_select copy || return 1
+    if [[ -z $selected_ssh ]]; then
+        put_string "$key.destination" "$answer"
+        unset_field "$key.connection"
+    else
+        put_string "$key.connection" "$selected_ssh"
+        if [[ $(value "$key.destination") != /* ]]; then unset_field "$key.destination"; fi
+        field "$key.destination" 'Remote destination directory' remote_path yes || return 1
+    fi
+}
 copy_item() {
-    local key=$1 kind
+    local key=$1 kind copy connection server
     local -a controls=()
     if [[ $(at "$key") == null ]]; then
         prompt 'Copy type (1 local filesystem, 2 remote SSH) >'
         case $answer in 1) kind=directory ;; 2) kind=remote ;; :b|:c) return 1 ;; *) invalid; return 1 ;; esac
         field "$key.name" "Copy name" identifier yes || return 1
-        if [[ $kind == remote ]]; then ui_info 'Enter SSH user, @, host alias, : and path, e.g. backup@backup-server:/srv/backup/app'; fi
-        field "$key.destination" "Copy destination" "$kind" yes || return 1
-    elif [[ $(value "$key.destination") == /* ]]; then kind=directory
+        if [[ $kind == remote ]]; then choose_copy_connection "$key" || return 1
+        else field "$key.destination" "Copy destination" "$kind" yes || return 1; fi
+    elif [[ $(at "$key.connection") == null && $(value "$key.destination") == /* ]]; then kind=directory
     else kind=remote; fi
     if [[ $kind == remote ]]; then
-        ui_info "Prepare the remote directory, public key authentication and verified known_hosts separately."
-        ui_info "Strict SSH host-key verification is required. No connection will be made."
+        ui_info "Named connections check the existing remote directory on Back. Legacy SSH requires separate key and host setup."
         ui_info 'Compress sends a verified tar.gz. Plain rsync follows sync.delete and ignores retention.'
         controls=('connect_timeout_seconds|Connection timeout|number:1:300|Default 10 seconds.' \
             'transfer_timeout_seconds|Transfer timeout|number:1:86400|Default 3600 seconds.' \
-            'compress|Compress before transfer|bool|Default yes. Choose no for plain rsync.')
+            'compress|Compress before transfer|bool|Default yes. Choose no for plain rsync.' \
+            'connection|Select SSH connection|connection')
     else
         controls=("$force_control" "$mount_control")
     fi
     while :; do
         form "Copy / $kind" "$key" 'name|Copy name|identifier!' "destination|Destination|$kind!" \
             "$retention_control" "$reserve_control" "${controls[@]}" || return 1
-        section_valid copy "$key" && return 0
+        if section_valid copy "$key"; then
+            copy=$(at "$key" | inspect copy) || return 1
+            connection=$(jq -r '.connection // empty' <<< "$copy")
+            [[ -n $connection ]] || return 0
+            server=$(jq -c --arg n "$connection" '.ssh_connections[$n]' <<< "$draft")
+            ssh_probe "$connection" "$server" "$(jq -r '.destination' <<< "$copy")" \
+                "$(jq -r '.connect_timeout_seconds' <<< "$copy")" && return 0
+        fi
         ui_error "Fix the copy or cancel with :c."
     done
 }
@@ -1022,7 +1273,8 @@ list_editor() {
             option "$((++length))" "$item"
         done < <(at "$list" "$view" | jq -r --arg k "$list" '.[] |
             if ($k|endswith("_commands")) then "<command hidden>"
-            elif type=="string" then . elif has("path") then .path else .name+"  "+.destination end')
+            elif type=="string" then . elif has("path") then .path
+            else .name+"  "+(if .connection then .connection+":" else "" end)+.destination end')
         option a 'Add'; option r 'Remove'; option m 'Move'
         [[ $list == *.sources ]] || option x 'Clear list (explicit [])    :i  Inherit list'
         option 0 'Back'
@@ -1067,7 +1319,7 @@ summary() {
     at "$job" "$view" | jq -r '
         (.sources[]|"   Source             "+(if type=="string" then . else .path end)),
         (if .archive.enabled and .archive.directory then "   Archive            "+.archive.directory else empty end),
-        (.copies[]|"   Copy               "+.name+"  "+.destination+
+        (.copies[]|"   Copy               "+.name+"  "+(if .connection then .connection+":" else "" end)+.destination+
            (if .compress==false then " (rsync)" else " (tar.gz)" end))'
 }
 redacted() {
@@ -1255,7 +1507,7 @@ preview() {
 
 ui_header() {
     local name total enabled status='No unsaved changes'
-    [[ $draft == "$original" ]] || status='Unsaved changes'
+    if has_changes; then status='Unsaved changes'; fi
     IFS=$'\t' read -r name total enabled < <(jq -r '[.name,(.jobs|length),([.jobs[]|select(.enabled)]|length)]|@tsv' <<< "$view")
     ui_section 'BACKUPEVERYTHING  /  Configuration Editor'
     printf ' Configuration  %s%s%s\n Project        %s%s%s\n Backend        %s\n' "$white" "$file" "$reset" "$white" "$name" "$reset" "$backend"
@@ -1264,7 +1516,7 @@ ui_header() {
     option 1 'General settings'; option 2 'Scheduler settings'; option 3 'Logging settings'
     option 4 'MQTT settings'; option 5 'Default job settings'; option 6 'Manage backup jobs'
     option 7 'Validate configuration'; option 8 'Preview configuration and changes'
-    option 9 'Save configuration'; option 0 'Exit'
+    option 9 'Save configuration'; option 10 'SSH Connections'; option 0 'Exit'
     # Keep the actual outcome visible next to the prompt, even on a short terminal.
     if [[ -n $save_error ]]; then
         ui_error "Configuration NOT saved. $save_error"
@@ -1281,7 +1533,7 @@ ui_header() {
     save_error=
 }
 exit_menu() {
-    if [[ $draft == "$original" ]]; then exit 0; fi
+    if ! has_changes; then exit 0; fi
     ui_warning "You have unsaved configuration changes."
     option 1 'Save and exit'; option 2 'Discard changes and exit'; option 3 'Return to main menu'
     prompt "Select >"
@@ -1296,6 +1548,7 @@ main() {
     program=$(realpath -e -- "${BASH_SOURCE[0]}") || exit 3
     home=${program%/*}
     container=no color=yes file='' work='' stage='' save_error='' windows_mount=no
+    removed_ssh=()
     if [[ $program == /usr/local/bin/backup-config && -f /app/scripts/backup.sh ]]; then container=yes; fi
     while (( $# )); do
         case $1 in
@@ -1345,7 +1598,7 @@ main() {
         case $answer in
             1) transaction general ;; 2) transaction scheduler ;; 3) transaction logging ;;
             4) transaction mqtt_editor ;; 5) transaction job_editor defaults ;; 6) transaction manage_jobs ;;
-            7) validate_draft ;; 8) preview ;; 9) save ;; 0|:b|:c) exit_menu ;;
+            7) validate_draft ;; 8) preview ;; 9) save ;; 10) ssh_menu ;; 0|:b|:c) exit_menu ;;
             *) invalid ;;
         esac
     done

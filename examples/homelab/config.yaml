@@ -17,6 +17,12 @@ defaults:
   archive:
     retention_count: 7
 
+# Jobs can share a named SSH connection. Use SSH Connections to create and test it.
+# Keep credentials in data/ssh. Never put passwords or keys in YAML.
+# The editor adds this section after checking passwordless login.
+# ssh_connections:
+#   offsite: {host: backup.example.com, port: 22, username: backupuser}
+
 jobs:
   - name: documents
     schedule: "*/30 * * * *"
@@ -44,9 +50,14 @@ jobs:
           path: /mnt/backup-ssd/.backupeverything-drive
           value: demo-backup-ssd-01
         retention_count: 10
-      - name: offsite
-        destination: backup@backup-server:/srv/backupeverything/homelab
-        retention_count: 21
+    # Remote backups require SSH key-based authentication. Before enabling this copy,
+    # choose SSH Connections > Add SSH connection in the configuration editor.
+    # It creates a dedicated key in data/ssh, installs the public key on the server
+    # and verifies passwordless login. BackupEverything never stores the SSH password.
+    #   - name: offsite
+    #     connection: offsite
+    #     destination: /srv/backupeverything/homelab
+    #     retention_count: 21
   - name: database
     schedule: "0 */2 * * *"
     sources: [/srv/backupeverything/homelab/exports/backup.sql]

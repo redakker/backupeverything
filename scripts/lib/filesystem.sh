@@ -135,7 +135,7 @@ check_mount_aliases() {
         paths+=("$path") devices+=("$device") roots+=("${root%/}") writes+=("$write") owners+=("$owner")
     done <<< "$rows"
     # The config file, runtime and state must never be covered by a backup path, including a bind alias.
-    for path in "$CONFIG_INPUT" "$RUN_DIR" "$STATE_DIR"; do
+    for path in "$CONFIG_INPUT" "$RUN_DIR" "$STATE_DIR" ${DATA_DIR:+"$DATA_DIR/ssh"}; do
         identity=$(HOST_ROOT='' mount_identity "$path") || continue
         IFS=$'\t' read -r device root <<< "$identity"
         paths+=("$path") devices+=("$device") roots+=("${root%/}") writes+=(protected) owners+=('')

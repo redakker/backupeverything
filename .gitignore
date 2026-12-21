@@ -13,3 +13,4 @@ examples/*/ssh/
 *.partial
 config.yaml.bak.*
 .backup-config.*/
+**/data/ssh/

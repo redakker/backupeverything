@@ -264,27 +264,59 @@ remote_command() {
 }
 
 prepare_ssh() {
-    local copy=$1 destination=$2 connect
-    SSH_HOST=${destination%%:*}
-    SSH_DIRECTORY=${destination#*:}
+    local copy=$1 destination=$2 connect server arg
+    SSH_DIRECTORY=${destination#*:/}
+    SSH_DIRECTORY=/$SSH_DIRECTORY
     TRANSFER_LIMIT=$(jq -r '.transfer_timeout_seconds' <<< "$copy")
     connect=$(jq -r '.connect_timeout_seconds' <<< "$copy")
-    SSH_FLAGS=(-oBatchMode=yes -oStrictHostKeyChecking=yes -oUpdateHostKeys=no -oClearAllForwardings=yes
-               "-oConnectTimeout=$connect" -oServerAliveInterval=10 -oServerAliveCountMax=2)
+    SSH_CONNECTION=$(jq -r '.connection // empty' <<< "$copy") || return 1
+    if [[ -n $SSH_CONNECTION ]]; then
+        server=$(jq -c --arg n "$SSH_CONNECTION" '.ssh_connections[$n]' <<< "$CONFIG") || return 1
+        if ! managed_ssh "$SSH_CONNECTION" "$server" "$connect"; then
+            record_error COPY_FAILED "$COPY_STAGE" "$SSH_ERROR"
+            return 1
+        fi
+        # rsync parses -e itself. Keep spaces in native paths inside each argument.
+        SSH_RSH=ssh
+        for arg in "${SSH_FLAGS[@]}"; do SSH_RSH+=" '$arg'"; done
+    else
+        SSH_HOST=${destination%%:*}
+        SSH_FLAGS=(-oBatchMode=yes -oStrictHostKeyChecking=yes -oUpdateHostKeys=no -oClearAllForwardings=yes
+                   "-oConnectTimeout=$connect" -oServerAliveInterval=10 -oServerAliveCountMax=2)
+        SSH_RSH="ssh ${SSH_FLAGS[*]}"
+    fi
 }
 
 ssh_preflight() {
-    local rc code
-    remote_command "$@"
-    rc=$?
+    local rc code message='' diagnostic=''
+    if [[ -n $SSH_CONNECTION ]]; then
+        # Keep the normal child supervisor. Only report a bounded, classified failure.
+        TEMP_FILE=$(mktemp -- "$STATE_DIR/.ssh-check.XXXXXXXX") ||
+            { record_error COPY_FAILED "$COPY_STAGE" 'Cannot stage SSH diagnostics'; return 1; }
+        BACKUP_LOG_FILE='' remote_command "$@" > "$TEMP_FILE" 2>&1
+        rc=$?
+        if (( rc != 0 )); then diagnostic=$(tail -c 8192 -- "$TEMP_FILE"); fi
+        discard_partial
+    else
+        remote_command "$@"
+        rc=$?
+    fi
     if (( rc != 0 )); then
-        case $rc in
-            42) code=INSUFFICIENT_SPACE ;;
-            43) code=DESTINATION_NOT_WRITABLE ;;
-            124|255) code=REMOTE_UNREACHABLE ;;
-            *) code=COPY_FAILED ;;
-        esac
-        record_error "$code" "$COPY_STAGE" "SSH destination preflight failed (exit $rc)"
+        message="SSH destination preflight failed (exit $rc)"
+        if (( rc == 42 )); then
+            code=INSUFFICIENT_SPACE
+        elif [[ -n $SSH_CONNECTION ]]; then
+            ssh_failure "$SSH_CONNECTION" "$rc" "$diagnostic"
+            code=$SSH_FAILURE_CODE message=$SSH_ERROR
+        else
+            case $rc in
+                43) code=DESTINATION_NOT_WRITABLE ;;
+                124) code=REMOTE_UNREACHABLE ;;
+                255) code=REMOTE_UNREACHABLE; message+=". Check host key trust, authentication and connectivity." ;;
+                *) code=COPY_FAILED ;;
+            esac
+        fi
+        record_error "$code" "$COPY_STAGE" "$message"
         return 1
     fi
 }
@@ -292,7 +324,7 @@ ssh_preflight() {
 copy_remote_files() {
     local copy=$1 destination=$2 reserve=$3 index source relative encoded target kind
     local -a scoped=()
-    prepare_ssh "$copy" "$destination"
+    prepare_ssh "$copy" "$destination" || return 1
     for index in "${!TARGET_PATHS[@]}"; do
         source=${TARGET_PATHS[index]} kind=${SOURCE_TYPES[index]}
         if ! { check_sync_target "$source" "$kind" && [[ -e $source ]]; }; then
@@ -313,7 +345,7 @@ copy_remote_files() {
         log INFO "Rsync SSH: $source -> $target"
         if ! run_logged timeout --kill-after=5s "${TRANSFER_LIMIT}s" \
             rsync "${RSYNC_FLAGS[@]}" "${scoped[@]}" --protect-args --one-file-system \
-            -e "ssh ${SSH_FLAGS[*]}" -- "$source" "$target"; then
+            -e "$SSH_RSH" -- "$source" "$target"; then
             record_error COPY_FAILED "$COPY_STAGE" "remote rsync failed at $target"
             return 1
         fi
@@ -321,16 +353,15 @@ copy_remote_files() {
 }
 
 copy_remote() {
-    local copy=$1 destination=$2 reserve=$3 digest flags
-    prepare_ssh "$copy" "$destination"
+    local copy=$1 destination=$2 reserve=$3 digest
+    prepare_ssh "$copy" "$destination" || return 1
     ssh_preflight preflight "$((reserve * 1024 * 1024 + ARCHIVE_BYTES))" || return 1
     if ! digest=$(sha256sum < "$ARCHIVE_FILE"); then
         record_error COPY_FAILED "$COPY_STAGE" "could not hash archive for remote verification"
         return 1
     fi
-    flags="ssh ${SSH_FLAGS[*]}"
     if run_logged timeout --kill-after=5s "${TRANSFER_LIMIT}s" \
-        rsync -t --protect-args -e "$flags" -- "$ARCHIVE_FILE" "$destination/.$ARCHIVE_NAME.partial" &&
+        rsync -t --protect-args -e "$SSH_RSH" -- "$ARCHIVE_FILE" "$destination/.$ARCHIVE_NAME.partial" &&
         remote_command finalize "${digest%% *}"; then
         return 0
     fi

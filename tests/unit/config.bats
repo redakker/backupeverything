@@ -195,3 +195,82 @@ teardown() { teardown_fixture; }
     [ "$status" -eq 4 ]
     [ ! -e "$BACKUP_STATE_DIR" ]
 }
+
+@test "named SSH copies resolve in the snapshot, allow reuse and stay out of local storage checks" {
+    cat >> "$BACKUP_CONFIG" <<'YAML'
+    copies: [{name: nightly, connection: vault, destination: /store/docs/}]
+  - name: photos
+    schedule: "0 1 * * *"
+    sources: [/photos]
+    destination: /mirror
+    copies: [{name: plain, connection: vault, destination: /store/photos, compress: false}]
+ssh_connections:
+  vault: {host: example.org, username: backup}
+YAML
+    "${BACKUP[@]}" --validate
+    yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq" |
+        jq -e -L "$APP/lib" 'include "monitor"; .ssh_connections.vault.port==22 and
+        .jobs[0].copies[0].destination=="backup@example.org:/store/docs" and
+        .jobs[0].copies[0].compress and .jobs[1].copies[0].compress==false and
+        [destinations | .id]==["documents-mirror","photos-mirror"]'
+    [ ! -e "$BACKUP_STATE_DIR" ]
+    yq -i '.jobs[1].copies[0].destination="/store"' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *overlaps* ]]
+}
+
+@test "duplicate SSH connection names in YAML fail before conversion" {
+    cat >> "$BACKUP_CONFIG" <<'YAML'
+ssh_connections:
+  vault: {host: example.org, username: backup}
+  vault: {host: other.example, username: other}
+YAML
+    run "${BACKUP[@]}" --validate
+    [ "$status" -eq 2 ]
+    [[ $output == *'duplicate YAML key: vault'* ]]
+}
+
+@test "unsafe or ambiguous SSH definitions and unresolved references are rejected even in defaults" {
+    local config edit
+    config='{"ssh_connections":{"vault":{"host":"server","username":"backup"}},
+      "defaults":{"copies":[{"name":"offsite","connection":"vault","destination":"/store"}]},
+      "jobs":[{"name":"docs","schedule":"0 * * * *","destination":"/mirror","sources":["/src"],"copies":[]}]}'
+    jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$config"
+    for edit in '.ssh_connections={"../foo":.ssh_connections.vault}' \
+        '.ssh_connections["bad;name"] = .ssh_connections.vault' \
+        '.ssh_connections.vault.port=0' '.ssh_connections.vault.port=65536' \
+        '.ssh_connections.vault.username="-oProxyCommand"' '.ssh_connections.vault.host="other,server"' \
+        '.ssh_connections.vault.host=":::bad:::"' '.ssh_connections.vault.host="bad..name"' \
+        '.ssh_connections.vault.host="10.0.0.256"' \
+        '.ssh_connections.vault.password="secret"' 'del(.ssh_connections)' \
+        '.defaults.copies[0].connection="absent"' '.defaults.copies[0].force=true' \
+        '.defaults.copies[0].destination="backup@server:/store"' '.defaults.copies[0].destination="/store;id"'; do
+        run jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$(jq "$edit" <<< "$config")"
+        [ "$status" -ne 0 ]
+        [[ $output == *ssh_connections* || $output == *copies* ]]
+    done
+}
+
+@test "SSH connections accept IPv6 and distinguish disjoint ports on the same host" {
+    local config='{"ssh_connections":{"first":{"host":"::1","username":"backup"},
+        "second":{"host":"::1","username":"backup","port":2222}},
+        "jobs":[{"name":"docs","schedule":"0 * * * *","destination":"/mirror","sources":["/src"],
+        "copies":[{"name":"first","connection":"first","destination":"/store"},
+                  {"name":"second","connection":"second","destination":"/store"}]}]}'
+    jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$config" |
+        jq -e 'all(.jobs[0].copies[]; .destination=="backup@[::1]:/store")'
+    run jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$(jq '.ssh_connections.second.port=22' <<< "$config")"
+    [ "$status" -ne 0 ]
+    [[ $output == *overlaps* ]]
+}
+
+@test "MQTT file settings cannot read a managed public key or trusted host file" {
+    for file in id_ed25519 id_ed25519.pub known_hosts; do
+        export SECRET_FILE="$BACKUP_STATE_DIR/data/ssh/vault/$file"
+        yq -i '.mqtt.username_file=strenv(SECRET_FILE)' "$BACKUP_CONFIG"
+        run "${BACKUP[@]}" --validate
+        [ "$status" -eq 2 ]
+        [[ $output == *'overlaps protected application path'* ]]
+    done
+}

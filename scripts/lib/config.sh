@@ -105,9 +105,15 @@ initialize_state() {
 }
 
 check_runtime_placement() {
-    local paths path mapped protected identity protected_identity
+    local paths path mapped protected identity protected_identity inputs
     paths=$(jq -r '.paths[].path | select(startswith("/"))' <<< "$CONFIG") || return 2
-    for protected in "$CONFIG_INPUT" "$RUN_DIR" "$STATE_DIR"; do
+    for protected in "$CONFIG_INPUT" "$RUN_DIR" "$STATE_DIR" "$DATA_DIR/ssh"; do
+        inputs=$paths
+        if [[ $protected == "$DATA_DIR/ssh" ]]; then
+            # Also keep MQTT file references out of key storage, including bind aliases.
+            inputs=$(jq -r '(.paths[].path | select(startswith("/"))),
+                (.mqtt | .username_file,.password_file,.tls.ca_file | select(.))' <<< "$CONFIG") || return 2
+        fi
         protected_identity=$(HOST_ROOT='' mount_identity "$protected") || protected_identity=
         while IFS= read -r path; do
             mapped=$(host_path "$path")
@@ -122,7 +128,7 @@ check_runtime_placement() {
                 config_error "backup path $path aliases protected application path $protected"
                 return 2
             fi
-        done <<< "$paths"
+        done <<< "$inputs"
     done
     # A data bind inside the selected host tree must never turn a source
     # into a write target. Disable telemetry storage alone on conflict.

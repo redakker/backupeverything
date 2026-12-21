@@ -53,12 +53,6 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ./ssh
-        target: /root/.ssh
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
         source: /var/run/docker.sock
         target: /var/run/docker.sock
         bind:
@@ -82,12 +76,12 @@ services:
       NO_COLOR:
       TZ: ${TZ:-UTC}
     volumes:
+      - ./data:/data
       - type: bind
         source: .
         target: /config
         bind:
           create_host_path: false
-    network_mode: none
     read_only: true
     tmpfs: [/tmp]
     security_opt: ["no-new-privileges:true"]
@@ -95,6 +89,7 @@ services:
     cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
     healthcheck:
       disable: true
+    logging: {driver: "none"}
     stdin_open: true
     tty: true
     restart: "no"

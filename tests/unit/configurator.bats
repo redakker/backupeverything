@@ -478,3 +478,142 @@ INPUT
     [ "$(yq '.timezone' "$BACKUP_CONFIG")" = UTC ]
 }
 
+ssh_editor_fixture() {
+    export TEST_ROOT
+    export PATH=$TEST_ROOT/bin:$PATH
+    mkdir "$TEST_ROOT/bin"
+    ssh-keygen -q -t ed25519 -N '' -f "$TEST_ROOT/server"
+    cat > "$TEST_ROOT/bin/ssh-keyscan" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$TEST_ROOT/scans"
+printf '[vault]:2222 %s\n' "$(cat "$TEST_ROOT/server.pub")"
+SH
+    cat > "$TEST_ROOT/bin/ssh-copy-id" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$TEST_ROOT/install"
+exit "${INSTALL_RC:-0}"
+SH
+    cat > "$TEST_ROOT/bin/ssh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$TEST_ROOT/checks"
+if [ -n "$SSH_FAILURE" ]; then echo "$SSH_FAILURE" >&2; exit 255; fi
+case "$*" in *'bash -s -- check /denied') exit 43 ;; esac
+SH
+    chmod +x "$TEST_ROOT"/bin/*
+    keys=$BACKUP_STATE_DIR/data/ssh/offsite
+    add=$'10\n2\noffsite\nvault\n2222\nbackupuser\n'
+}
+
+@test "SSH setup requires explicit fingerprint approval and a second confirmation, then reuses the original key" {
+    ssh_editor_fixture
+    run "${edit[@]}" <<< "$add"$'\n0\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *SHA256:* && $output != *'Continue with SSH setup'* ]]
+    [ ! -e "$keys/known_hosts" ]
+    [ ! -e "$TEST_ROOT/install" ]
+    unchanged
+    cp "$keys/id_ed25519" "$TEST_ROOT/first"
+    run "${edit[@]}" <<< "$add"$'y\nn\n0\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'does not read, store, or log'* ]]
+    [ ! -e "$TEST_ROOT/install" ]
+    unchanged
+    ssh-keygen -F '[vault]:2222' -f "$keys/known_hosts"
+    INSTALL_RC=1 run "${edit[@]}" <<< "$add"$'y\n0\n0'
+    [[ $output == *administrator* ]]
+    unchanged
+    SSH_FAILURE='Permission denied (publickey).' run "${edit[@]}" <<< "$add"$'y\n0\n0'
+    [[ $output == *'authentication failed'* ]]
+    unchanged
+    cmp "$TEST_ROOT/first" "$keys/id_ed25519"
+    mv "$TEST_ROOT/server.pub" "$TEST_ROOT/old"
+    cp "$keys/id_ed25519.pub" "$TEST_ROOT/server.pub"
+    run "${edit[@]}" <<< "$add"$'0\n0'
+    [[ $output == *'host key changed'* ]]
+    unchanged
+    cmp "$TEST_ROOT/first" "$keys/id_ed25519"
+}
+
+@test "SSH setup, list, test and copy selection use the same private credentials and nonstandard port" {
+    ssh_editor_fixture
+    run "${edit[@]}" <<< "$add"$'y\ny\n1\n3\n1\n0\n6\n1\n11\na\n2\nnightly\n1\n/store\n0\n0\n0\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'Passwordless SSH authentication verified'*'USERNAME'*'Remote destination directory'* ]]
+    yq -o=json "$BACKUP_CONFIG" | jq -e '.ssh_connections=={"offsite":{"host":"vault","port":2222,"username":"backupuser"}} and
+        .jobs[0].copies==[{"name":"nightly","connection":"offsite","destination":"/store"}]'
+    [ "$(stat -c %a "$keys")" = 700 ]
+    [ "$(stat -c %a "$keys/..")" = 700 ]
+    [ "$(stat -c %a "$keys/id_ed25519")" = 600 ]
+    grep -F -- '-p 2222' "$TEST_ROOT/scans"
+    grep -F 'id_ed25519.pub' "$TEST_ROOT/install"
+    for args in install checks; do
+        grep -F -- '-p 2222' "$TEST_ROOT/$args"
+        grep -F "$keys/known_hosts" "$TEST_ROOT/$args"
+        grep -F 'StrictHostKeyChecking=yes' "$TEST_ROOT/$args"
+        grep -F 'backupuser@vault' "$TEST_ROOT/$args"
+    done
+    [ "$(wc -l < "$TEST_ROOT/checks")" -eq 3 ]
+    grep -F 'BatchMode=yes' "$TEST_ROOT/checks"
+    grep -F 'IdentitiesOnly=yes' "$TEST_ROOT/checks"
+    grep -F 'IdentityAgent=none' "$TEST_ROOT/checks"
+    grep -F "$keys/id_ed25519" "$TEST_ROOT/checks"
+    grep -F '/store' "$TEST_ROOT/checks"
+    [[ $output != *'PRIVATE KEY'* && $output != *"$(cut -d' ' -f2 "$keys/id_ed25519.pub")"* ]]
+    run "${edit[@]}" <<< $'10\n4\n1\n0\n0'
+    [[ $output == *'in use'* ]]
+    [ -s "$keys/id_ed25519" ]
+    chmod 644 "$keys/id_ed25519"
+    run "${edit[@]}" <<< $'10\n3\n1\n0\n0'
+    [[ $output == *'0600'* ]]
+    [ "$(wc -l < "$TEST_ROOT/checks")" -eq 3 ]
+}
+
+@test "SSH removal is local, scoped to the three managed files and deferred until Save" {
+    ssh_editor_fixture
+    run "${edit[@]}" <<< "$add"$'y\ny\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    touch "$keys/unrelated"
+    run "${edit[@]}" <<< $'10\n4\n1\ny\n0\n0\n2'
+    [ -s "$keys/id_ed25519" ]
+    run "${edit[@]}" <<< $'10\n4\n1\ny\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'authorized_keys'* ]]
+    yq -o=json "$BACKUP_CONFIG" | jq -e '.ssh_connections.offsite==null'
+    [ ! -e "$keys/id_ed25519" ] && [ ! -e "$keys/id_ed25519.pub" ] && [ ! -e "$keys/known_hosts" ]
+    [ -e "$keys/unrelated" ]
+    [ "$(wc -l < "$TEST_ROOT/checks")" -eq 1 ]
+    [ "$(wc -l < "$TEST_ROOT/install")" -eq 1 ]
+}
+
+@test "SSH setup rejects symlinks before writing or contacting a server" {
+    ssh_editor_fixture
+    (umask 077; mkdir -p "${keys%/*}")
+    ln -s "$TEST_ROOT/src" "$keys"
+    run "${edit[@]}" <<< "$add"$'0\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'unsafe'* ]]
+    [ ! -e "$TEST_ROOT/src/id_ed25519" ] && [ ! -e "$TEST_ROOT/scans" ]
+    unchanged
+}
+
+@test "an inline SSH connection checks the destination and rejects an inaccessible directory" {
+    ssh_editor_fixture
+    run "${edit[@]}" <<< $'6\n1\n11\na\n2\nnightly\n1\noffsite\nvault\n\nbackupuser\ny\ny\n/denied\n0\n2\n/allowed\n0\n0\n0\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'must exist, be writable'*'Remote destination is accessible'* ]]
+    yq -o=json "$BACKUP_CONFIG" | jq -e '.ssh_connections.offsite.port==22 and
+        .jobs[0].copies[0].destination=="/allowed"'
+}
+
+@test "an SSH file symlink blocks removal and leaves both the target and the connection intact" {
+    ssh_editor_fixture
+    run "${edit[@]}" <<< "$add"$'y\ny\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    mv "$keys/known_hosts" "$TEST_ROOT/trust"
+    ln -s "$TEST_ROOT/trust" "$keys/known_hosts"
+    run "${edit[@]}" <<< $'10\n4\n1\n0\n0'
+    [[ $output == *unsafe* ]]
+    [ -s "$TEST_ROOT/trust" ]
+    [ -s "$keys/id_ed25519" ]
+    yq -e '.ssh_connections.offsite.host=="vault"' "$BACKUP_CONFIG"
+}

@@ -59,10 +59,34 @@ def hook($f):
   | field($f; "timeout_seconds"; integer($f + ".timeout_seconds"; 1; 86400))
   | field($f; "continue_on_error"; boolean($f + ".continue_on_error"))
   | {timeout_seconds:300,continue_on_error:false} + .;
+def ipv4:
+  split(".") | length==4 and all(.[]; test("^[0-9]{1,3}$") and tonumber<=255);
+def ssh_host:
+  if contains(":") then
+    # IPv6 literals are unbracketed in YAML. A trailing IPv4 address occupies two groups.
+    (if (split(":")|last|ipv4) then sub("[0-9.]+$";"0:0") else . end)
+    | (test(":::|^:[^:]|[^:]:$")|not) and
+      (split("::") as $parts | [split(":")[]|select(.!="")] as $groups |
+       all($groups[]; test("^[a-fA-F0-9]{1,4}$")) and
+       (if ($parts|length)==1 then ($groups|length)==8
+        else ($parts|length)==2 and ($groups|length)<8 end))
+  elif test("^[0-9]+([.][0-9]+){3}$") then ipv4
+  else length<=254 and (sub("[.]$";"") | split(".") |
+    length>0 and all(.[]; test("^[A-Za-z0-9]([A-Za-z0-9_-]{0,61}[A-Za-z0-9])?$"))) end;
+def ssh_connections:
+  check("ssh_connections"; type=="object"; "expected a mapping")
+  | with_entries(
+      .key |= identifier("ssh_connections name")
+      | ("ssh_connections." + .key) as $f
+      | .value |= (object($f; ["host","username","port"])
+        | .host |= check($f+".host"; clean and ssh_host; "expected a hostname or IP address")
+        | .username |= check($f+".username"; clean and test("^[A-Za-z0-9_][A-Za-z0-9_.-]*$"); "invalid SSH username")
+        | {port:22} + . | .port |= integer($f+".port";1;65535)));
 def copy($f):
-  object($f; ["name","destination","compress","force","required_mount","sentinel","retention_count",
+  object($f; ["name","connection","destination","compress","force","required_mount","sentinel","retention_count",
                "min_free_space_mb","connect_timeout_seconds","transfer_timeout_seconds"])
   | .name |= identifier($f + ".name")
+  | field($f; "connection"; identifier($f + ".connection"))
   | .destination |= string($f + ".destination")
   | field($f; "compress"; boolean($f + ".compress"))
   | field($f; "force"; boolean($f + ".force"))
@@ -71,23 +95,36 @@ def copy($f):
   | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000))
   | field($f; "connect_timeout_seconds"; integer($f + ".connect_timeout_seconds"; 1; 300))
   | field($f; "transfer_timeout_seconds"; integer($f + ".transfer_timeout_seconds"; 1; 86400))
-  | if (.destination | startswith("/")) then
+  | if .connection==null and (.destination | startswith("/")) then
       .destination |= data_path($f + ".destination")
       | check($f + ".compress"; has("compress") | not; "compression selection applies only to SSH copies")
       | check($f; (has("connect_timeout_seconds") or has("transfer_timeout_seconds")) | not;
           "SSH timeouts apply only to remote copies")
       | mount_rules($f; .destination)
     else
-      check($f + ".destination";
-        .destination | test("^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:/[A-Za-z0-9_./-]+$");
-        "expected user@host:/absolute/path using shell-safe ASCII path characters")
+      if .connection then
+        .destination |= (check($f+".destination"; test("^/[A-Za-z0-9_./-]+$");
+          "with connection, use only a shell-safe absolute remote path without user@host:")
+          | data_path($f+".destination"))
+      else
+        check($f + ".destination";
+          .destination | test("^[A-Za-z0-9_][A-Za-z0-9_.-]*@[A-Za-z0-9][A-Za-z0-9.-]*:/[A-Za-z0-9_./-]+$");
+          "expected user@host:/absolute/path using shell-safe ASCII path characters")
+        | (.destination | split(":")) as $remote
+        | .destination = ($remote[0] + ":" + ($remote[1] | data_path($f + ".destination")))
+      end
       | check($f; (has("required_mount") or has("sentinel")) | not; "mount checks apply only to local copies")
       | check($f + ".force"; has("force") | not; "destination creation applies only to local copies")
-      | (.destination | split(":")) as $remote
-      | .destination = ($remote[0] + ":" + ($remote[1] | data_path($f + ".destination")))
       | {compress:true,connect_timeout_seconds:10,transfer_timeout_seconds:3600} + .
     end
   | {retention_count:5} + .;
+# Only the validated snapshot uses rsync's remote syntax. Keep editor drafts sparse.
+def resolve_copies($connections; $f):
+  field($f; "copies"; map(if .connection then
+    ($connections[.connection] // fail($f+".copies[].connection"; "unknown SSH connection " + .connection)) as $server
+    | ($server.host | if contains(":") then "["+.+"]" else . end) as $host
+    | .destination = ($server.username+"@"+$host+":"+.destination)
+    else . end));
 def sync($f):
   object($f; ["delete","min_free_space_mb","hardlinks","acls","xattrs"])
   | field($f; "delete"; boolean($f + ".delete"))
@@ -123,12 +160,12 @@ def derive_archive:
   . as $job
   | .copies |= map(.min_free_space_mb //= $job.sync.min_free_space_mb)
   # An SSH copy must never implicitly opt the job into host archive storage.
-  | if .archive.enabled and (.archive.directory != null or all(.copies[]; (.destination // "") | startswith("/"))) then
+  | if .archive.enabled and (.archive.directory != null or all(.copies[]; .connection==null and ((.destination // "") | startswith("/")))) then
       .archive |= (.directory //= ($job.destination + ".archives/" + $job.name)
                    | .min_free_space_mb //= $job.sync.min_free_space_mb)
     else . end;
 
-def job($defaults):
+def job($defaults; $connections):
   ("jobs[" + (if type == "object" and (.name | clean) then .name else "?" end) + "]") as $f
   | object($f; job_fields + ["name","schedule","sources","destination","force"])
   | .name |= identifier($f + ".name")
@@ -137,7 +174,7 @@ def job($defaults):
                  | check($f + ".sources"; length > 0; "at least one source is required"))
   | .destination |= data_path($f + ".destination")
   | field($f; "force"; boolean($f + ".force"))
-  | options($f) | $defaults * .
+  | options($f) | resolve_copies($connections; $f) | $defaults * .
   | . as $job
   | .sources |= map(. + {target: (if $job.preserve_path then .path[1:] else (.path | split("/") | last) end)})
   | .sources as $sources
@@ -215,10 +252,12 @@ def mqtt:
 
 def local_write($job; $field; $path): {job:$job,field:$field,path:$path,write:true};
 def paths:
+  .ssh_connections as $connections |
   [.jobs[] | .name as $job |
     local_write($job; "destination"; .destination),
     (if .archive.enabled and .archive.directory then local_write($job; "archive.directory"; .archive.directory) else empty end),
-    (.copies[] | local_write($job; ("copies[" + .name + "].destination"); .destination)),
+    (.copies[] | . as $copy | local_write($job; ("copies[" + .name + "].destination"); .destination)
+      | if $copy.connection then .port=$connections[$copy.connection].port else . end),
     (.sources[] | {job:$job,field:"sources",path:.path,write:false}),
     ([.sentinel.path, .archive.sentinel.path, .copies[].sentinel.path, .sources[].sentinel.path][] |
       select(. != null) | {job:$job,field:"sentinel.path",path:.,write:false})
@@ -228,11 +267,11 @@ def validate_conflicts:
   | reduce range(0; $paths|length) as $i (.;
       reduce range($i+1; $paths|length) as $j (.;
         $paths[$i] as $a | $paths[$j] as $b
-        | ($a.path | split(":")[0]) as $a_host | ($b.path | split(":")[0]) as $b_host
+        | ($a.path | split(":/")) as $ap | ($b.path | split(":/")) as $bp
         | if ($a.write or $b.write)
              and (if ($a.path | startswith("/")) and ($b.path | startswith("/"))
                   then overlap($a.path; $b.path)
-                  elif $a_host == $b_host then overlap(($a.path | split(":")[1]); ($b.path | split(":")[1]))
+                  elif $ap[0] == $bp[0] and ($a.port//22)==($b.port//22) then overlap($ap[1]; $bp[1])
                   else false end)
           then fail(($a.job + " " + $a.field); $a.path + " overlaps " + $b.job + " " + $b.field + " " + $b.path)
           else . end));
@@ -260,9 +299,10 @@ if $ARGS.named.inspect == "draft" then
 elif $ARGS.named.inspect == "schedule" then .[0] | schedule("schedule")
 elif $ARGS.named.inspect == "mqtt" then .[0] | mqtt
 elif $ARGS.named.inspect == "copy" then .[0] | copy("copy")
+elif $ARGS.named.inspect == "ssh_connections" then .[0] | ssh_connections
 else
 check("configuration"; length == 1; "expected exactly one YAML document") | .[0]
-| object("configuration"; ["name","timezone","scheduler","logging","mqtt","defaults","jobs"])
+| object("configuration"; ["name","timezone","scheduler","logging","mqtt","ssh_connections","defaults","jobs"])
 | field("configuration"; "name"; identifier("name"))
 | field("configuration"; "timezone";
     check("timezone"; clean and test("^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$"); "expected an IANA timezone name"))
@@ -273,11 +313,13 @@ check("configuration"; length == 1; "expected exactly one YAML document") | .[0]
   | field("logging"; "retention_days"; integer("logging.retention_days"; 0; 36500))
   | field("logging"; "level"; if type == "string" then ascii_downcase else . end
     | enum("logging.level"; ["debug","info","warn","error"])))
-| field("configuration"; "defaults"; object("defaults"; job_fields) | options("defaults"))
+| field("configuration"; "ssh_connections"; ssh_connections)
+| .ssh_connections as $connections
+| field("configuration"; "defaults"; object("defaults"; job_fields) | options("defaults") | resolve_copies($connections; "defaults"))
 | root_defaults
 | . as $root
 | .mqtt |= mqtt | topic_default
-| .jobs |= (list("jobs"; job($root.defaults)) | check("jobs"; length > 0; "at least one job is required"))
+| .jobs |= (list("jobs"; job($root.defaults; $connections)) | check("jobs"; length > 0; "at least one job is required"))
 | ([.jobs[].name] | duplicate("jobs.name")) // .
 | validate_conflicts
 | . + {paths:paths}

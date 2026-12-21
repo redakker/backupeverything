@@ -363,3 +363,85 @@ SH
     [ -z "$(find "$TEST_ROOT/tmp" -mindepth 1 -print -quit)" ]
     cmp "$TEST_ROOT/out/mirror/documents/note.txt" "$TEST_ROOT/src/documents/note.txt"
 }
+
+@test "managed loopback SSH verifies both transfers, retention, host changes and missing credentials" {
+    start_ssh_fixture
+    # Use the real OpenSSH client without the legacy fixture's alias or key.
+    export PATH=${PATH#*:}
+    export BACKUP_STATE_DIR="$TEST_ROOT/private state"
+    local keys="$BACKUP_STATE_DIR/data/ssh/loop"
+    (umask 077; mkdir -p "$keys")
+    cp "$TEST_ROOT/client-key" "$keys/id_ed25519"
+    cp "$TEST_ROOT/client-key.pub" "$keys/id_ed25519.pub"
+    printf '[127.0.0.1]:22083 %s\n' "$(cat "$TEST_ROOT/host-key.pub")" > "$keys/known_hosts"
+    mkdir "$TEST_ROOT/plain"
+    yq -i '.ssh_connections.loop={"host":"127.0.0.1","username":"root","port":22083} |
+        .jobs[0].copies=[{"name":"archives","connection":"loop","destination":strenv(TEST_ROOT)+"/remote","retention_count":1},
+        {"name":"files","connection":"loop","destination":strenv(TEST_ROOT)+"/plain","compress":false}]' "$BACKUP_CONFIG"
+    for _ in 1 2; do
+        run "${BACKUP[@]}" --job documents
+        [ "$status" -eq 0 ]
+    done
+    local archives=("$TEST_ROOT"/remote/*.tar.gz)
+    [ "${#archives[@]}" -eq 1 ]
+    tar -tzf "${archives[0]}" | grep 'note.txt'
+    cmp "$TEST_ROOT/src/documents/note.txt" "$TEST_ROOT/plain$TEST_ROOT/src/documents/note.txt"
+    printf '[127.0.0.1]:22083 %s\n' "$(cat "$keys/id_ed25519.pub")" > "$keys/known_hosts"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 3 ]
+    [[ $output == *'host key verification failed'* ]]
+    rm "$keys/known_hosts"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 3 ]
+    [[ $output == *'trusted host key'* ]]
+    rm "$keys/id_ed25519"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 3 ]
+    [[ $output == *'private key'* ]]
+    [ -s "${archives[0]}" ]
+    run grep -ER 'PRIVATE KEY|AAAAC3NzaC1lZDI1NTE5' "$BACKUP_STATE_DIR/logs" "$BACKUP_STATE_DIR/jobs" "$BACKUP_STATE_DIR/data/statistics.json"
+    [ "$status" -eq 1 ]
+}
+
+@test "managed scheduled preflight uses the snapshot without prompts or credential leaks to reports and MQTT" {
+    local keys=$BACKUP_STATE_DIR/data/ssh/vault
+    (umask 077; mkdir -p "$keys" "$BACKUP_RUN_DIR" "$TEST_ROOT/bin")
+    ssh-keygen -q -t ed25519 -N '' -f "$keys/id_ed25519"
+    printf 'vault %s\n' "$(cat "$keys/id_ed25519.pub")" > "$keys/known_hosts"
+    cat >> "$BACKUP_CONFIG" <<'YAML'
+    copies: [{name: nightly, connection: vault, destination: /store, compress: false}]
+ssh_connections:
+  vault: {host: vault, username: backupuser}
+mqtt: {enabled: true, host: broker}
+YAML
+    cat > "$TEST_ROOT/bin/ssh" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >> "$TEST_ROOT/args"
+echo 'Permission denied (publickey). sensitive-server-diagnostic' >&2
+exit 255
+SH
+    cat > "$TEST_ROOT/bin/mosquitto_pub" <<'SH'
+#!/bin/sh
+cat >> "$TEST_ROOT/messages"
+SH
+    chmod +x "$TEST_ROOT"/bin/*
+    export PATH="$TEST_ROOT/bin:$PATH"
+    yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq" > "$BACKUP_RUN_DIR/config.json"
+    printf '%s\n' "$BACKUP_CONFIG" > "$BACKUP_RUN_DIR/config.source"
+    run "${BACKUP[@]}" --job documents --dry-run
+    [ "$status" -eq 0 ]
+    [[ $output != *'PRIVATE KEY'* && $output != *'AAAAC3Nza'* ]]
+    [ ! -e "$TEST_ROOT/args" ] && [ ! -e "$TEST_ROOT/messages" ]
+    yq -i '.ssh_connections.vault.host="other"' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --scheduled --job documents
+    [ "$status" -eq 3 ]
+    [[ $output == *'authentication failed'* && $output != *'sensitive-server'* ]]
+    grep -F 'backupuser@vault' "$TEST_ROOT/args"
+    grep -F 'BatchMode=yes' "$TEST_ROOT/args"
+    grep -F "$keys/id_ed25519" "$TEST_ROOT/args"
+    grep -F "$keys/known_hosts" "$TEST_ROOT/args"
+    jq -es 'any(.[]; .status=="partial" and .errors[0].code=="COPY_FAILED")' "$TEST_ROOT/messages"
+    run grep -ER 'sensitive-server|PRIVATE KEY|AAAAC3Nza|known_hosts|id_ed25519' \
+        "$TEST_ROOT/messages" "$BACKUP_STATE_DIR/logs" "$BACKUP_STATE_DIR/jobs" "$BACKUP_RUN_DIR/config.json"
+    [ "$status" -eq 1 ]
+}

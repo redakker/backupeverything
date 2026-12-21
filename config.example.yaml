@@ -59,6 +59,15 @@ defaults:
     # required_mount: /mnt/archive-drive
     # sentinel: {path: /mnt/archive-drive/.volume-id, value: archive-volume-01}
 
+# Jobs can share a named SSH connection. Use SSH Connections to create and test it.
+# Keep credentials in data/ssh. Never put passwords or keys in YAML.
+# Replace this placeholder by selecting your verified connection in the copy editor.
+ssh_connections:
+  example:
+    host: backup.example.com
+    port: 22
+    username: backupuser
+
 jobs:
   - name: documents
     schedule: "0 * * * *"
@@ -66,10 +75,12 @@ jobs:
       - /srv/backupeverything/source
     destination: /srv/backupeverything/backups/documents
     # force: true  # Allow creating this destination after validating the sources.
-    # Optional SSH copy. Prepare SSH credentials and the remote directory first.
+    # Remote copies need SSH key authentication. Choose SSH Connections > Add SSH connection
+    # to install and test a dedicated key in data/ssh. No remote password is stored.
     # copies:
     #   - name: offsite
-    #     destination: backup@backup-server:/srv/backup/documents
+    #     connection: example
+    #     destination: /srv/backup/documents
     #     compress: true  # Temporary tar.gz by default. Use false for plain rsync.
 
   - name: application
@@ -108,8 +119,13 @@ jobs:
         sentinel: {path: /mnt/backup-ssd/.volume-id, value: backup-ssd-01}
         min_free_space_mb: 1024
         retention_count: 10
+      # Remote backups require SSH key-based authentication. Before enabling this copy,
+      # choose SSH Connections > Add SSH connection in the configuration editor.
+      # It creates a dedicated key in data/ssh, installs the public key on the server
+      # and verifies passwordless login. BackupEverything never stores the SSH password.
       - name: offsite
-        destination: backup@backup-server:/srv/backup/application
+        connection: example
+        destination: /srv/backup/application
         compress: true      # Reuse the explicitly configured local archive.
         connect_timeout_seconds: 10
         transfer_timeout_seconds: 3600

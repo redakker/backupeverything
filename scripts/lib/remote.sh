@@ -2,11 +2,13 @@
 # Transmitted to a trusted SSH backup endpoint after retention.sh.
 
 set -euo pipefail
-operation=$1 directory=$2 archive=$3 job=$4
-shift 4
-[[ $directory =~ ^/[A-Za-z0-9_./-]+$ && $archive =~ ^${job}_${run_id_pattern}\.tar\.gz$ &&
-    $job =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ ]] || exit 43
+operation=$1 directory=$2
+[[ $directory =~ ^/[A-Za-z0-9_./-]+$ ]] || exit 43
 [[ $(realpath -e -- "$directory") == "$directory" && -d $directory && -w $directory && -x $directory ]] || exit 43
+if [[ $operation == check ]]; then exit 0; fi
+archive=$3 job=$4
+shift 4
+[[ $job =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$ && $archive =~ ^${job}_${run_id_pattern}\.tar\.gz$ ]] || exit 43
 partial=$directory/.$archive.partial
 final=$directory/$archive
 check_remote_space() {

@@ -52,7 +52,8 @@ RUN set -eu; \
             bash ca-certificates coreutils docker-cli findutils gzip jq mosquitto-clients \
             openssh-client procps rsync tar tzdata util-linux; \
         rm -rf /var/lib/apt/lists/*; \
-    fi
+    fi; \
+    for tool in ssh ssh-keygen ssh-keyscan ssh-copy-id; do command -v "$tool"; done
 COPY --from=downloads /downloads/ /usr/local/bin/
 COPY scripts/ /app/scripts/
 COPY backupeverything-config.sh /usr/local/bin/backup-config

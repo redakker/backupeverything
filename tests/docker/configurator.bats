@@ -5,6 +5,8 @@ setup() {
     project="editor-${BATS_TEST_TMPDIR##*/}-$BASHPID"
     deploy="$BATS_TEST_TMPDIR/deployment"
     mkdir "$deploy" "$BATS_TEST_TMPDIR/tree"
+    # Keep the parent writable by Bats even after the service creates its statistics.
+    mkdir -m 700 "$deploy/data"
     cp "$BATS_TEST_DIRNAME/../../docker-compose.image.example.yaml" "$deploy/docker-compose.yaml"
     printf 'BACKUP_IMAGE=%s\nBACKUP_HOST_ROOT=%s/tree\n' "$image" "$BATS_TEST_TMPDIR" > "$deploy/.env"
     unset BACKUP_IMAGE BACKUP_HOST_ROOT BACKUP_CONFIG_DIR
@@ -55,8 +57,6 @@ teardown() {
     [ "$(stat -c '%u:%g:%a' "$deploy/config.yaml")" = "$user:600" ]
     [ "$(stat -c '%u:%g:%a' "$deploy/config.yaml".bak.*)" = "$user:600" ]
     cp "$deploy/config.yaml" "$deploy/old"
-    # Create the bind directory as the test user so Bats can remove root-owned statistics files.
-    mkdir -m 700 "$deploy/data"
     compose_editor up -d
     before=$(compose_editor ps -q backup)
     [ -n "$before" ]
@@ -75,6 +75,11 @@ teardown() {
     settings="$BATS_TEST_TMPDIR/Linux settings"
     mkdir -m 700 "$settings"
     printf 'BACKUP_CONFIG_DIR=%s\n' "$settings" >> "$deploy/.env"
+    run compose_editor --profile tools config --format json configurator
+    [ "$status" -eq 0 ]
+    jq -e --arg data "$deploy/data" '.services.configurator |
+        .network_mode!="none" and .tty and .stdin_open and
+        any(.volumes[]; .source==$data and .target=="/data" and (.read_only|not))' <<< "$output"
     run compose_editor config --format json backup
     [ "$status" -eq 0 ]
     jq -e --arg config "$settings/config.yaml" --arg data "$deploy/data" '.services.backup.volumes |

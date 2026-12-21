@@ -10,6 +10,8 @@ source "$LIB/config.sh"
 source "$LIB/filesystem.sh"
 # shellcheck source=lib/retention.sh
 source "$LIB/retention.sh"
+# shellcheck source=lib/ssh.sh
+source "$LIB/ssh.sh"
 # shellcheck source=lib/transfer.sh
 source "$LIB/transfer.sh"
 # shellcheck source=lib/report.sh

@@ -43,10 +43,10 @@ for compose in docker-compose*.yaml examples/*/docker-compose.yaml; do
       .profiles==["tools"] and .entrypoint==["/usr/local/bin/backup-config"] and
       .command==["--config","/config/config.yaml"] and
       .image==$backup.image and .build==$backup.build and
-      .volumes==[{type:"bind",source:$dir,target:"/config",bind:{create_host_path:false}}] and
+      .volumes==["./data:/data",{type:"bind",source:$dir,target:"/config",bind:{create_host_path:false}}] and
       ([$backup.volumes[] | objects | select(.target=="/app/config.yaml")] ==
         [{type:"bind",source:($dir+"/config.yaml"),target:"/app/config.yaml",read_only:true,bind:{create_host_path:false}}]) and
-      .network_mode=="none" and .restart=="no" and .stdin_open and .tty and
+      .network_mode==null and .logging.driver=="none" and .restart=="no" and .stdin_open and .tty and
       .healthcheck.disable and (.privileged or .depends_on or .ports or .env_file|not)' >/dev/null
 done
 
