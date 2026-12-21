@@ -49,12 +49,12 @@ managed_ssh() {
     ssh_paths "$name" || return 1
     SSH_HOST=$(jq -er '.username+"@"+.host' <<< "$server") || return 1
     SSH_PORT=$(jq -er '.port // 22' <<< "$server") || return 1
-    # No ambient config, fallback identities, agent, shared session or global trust.
-    SSH_OPTIONS=(-F /dev/null -p "$SSH_PORT" -o "ConnectTimeout=$connect"
+    # Keep shared options portable to older ssh-copy-id versions (-p and -o).
+    SSH_OPTIONS=(-p "$SSH_PORT" -o "ConnectTimeout=$connect"
         -o 'IdentitiesOnly=yes' -o 'IdentityAgent=none' -o 'StrictHostKeyChecking=yes'
         -o 'GlobalKnownHostsFile=/dev/null' -o "UserKnownHostsFile=\"$SSH_KNOWN\""
         -o 'UpdateHostKeys=no' -o 'ClearAllForwardings=yes' -o "IdentityFile=\"$SSH_KEY\"")
-    SSH_FLAGS=("${SSH_OPTIONS[@]}" -oBatchMode=yes -oPreferredAuthentications=publickey
+    SSH_FLAGS=(-F /dev/null "${SSH_OPTIONS[@]}" -oBatchMode=yes -oPreferredAuthentications=publickey
                -oServerAliveInterval=10 -oServerAliveCountMax=2)
 }
 

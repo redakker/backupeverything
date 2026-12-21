@@ -215,6 +215,17 @@ YAML
     check_mirror documents
 }
 
+@test "SSH setup points out a configurator started without networking" {
+    mkdir "$TEST_ROOT/data"
+    cp "$TEST_ROOT/config.yaml" "$TEST_ROOT/original"
+    run docker run --rm -i --network none -v "$TEST_ROOT:/config" -v "$TEST_ROOT/data:/data" \
+        --read-only --tmpfs /tmp --entrypoint /usr/local/bin/backup-config "$IMAGE" \
+        <<< $'10\n2\noffsite\n192.0.2.1\n\nbackupuser\n0\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'192.0.2.1:22'*'network_mode: none'* && $output != *'Continue with SSH setup'* ]]
+    cmp "$TEST_ROOT/original" "$TEST_ROOT/config.yaml"
+}
+
 @test "image-only editor and backup containers share managed keys on the existing data bind" {
     mkdir "$TEST_ROOT/data" "$TEST_ROOT/bin"
     touch "$TEST_ROOT/args"
@@ -224,10 +235,17 @@ printf 'vault %s\n' "$(cat /fixture/server.pub)"
 SH
     cat > "$TEST_ROOT/bin/ssh" <<'SH'
 #!/bin/sh
-printf '%s\n' "$*" >> /fixture/args
-case "$*" in *' preflight '*) exit 43 ;; esac
+printf '%s\n' "$*" | tr '\n' ' ' >> /fixture/args
+printf '\n' >> /fixture/args
+# Let the image's real ssh-copy-id check for a new key and send it over stdin.
+case "$*" in
+    *' exit') echo 'Permission denied (publickey).' >&2; exit 255 ;;
+    *authorized_keys*)
+        cmp -s /data/ssh/offsite/id_ed25519.pub - || exit 1
+        touch /fixture/installed ;;
+    *' preflight '*) exit 43 ;;
+esac
 SH
-    printf '#!/bin/sh\nexit 0\n' > "$TEST_ROOT/bin/ssh-copy-id"
     chmod +x "$TEST_ROOT"/bin/*
     local -a shared=(--network none -v "$TEST_ROOT:/fixture" -v "$TEST_ROOT/data:/data"
         -e PATH=/fixture/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin)
@@ -236,6 +254,9 @@ SH
         --entrypoint /usr/local/bin/backup-config "$IMAGE" <<< $'10\n2\noffsite\nvault\n\nbackupuser\ny\ny\n0\n6\n1\n11\na\n2\nnightly\n1\n/store\n0\n0\n0\n0\n9\ny\n0'
     [ "$status" -eq 0 ]
     [[ $output == *'Passwordless SSH authentication verified'*'Configuration saved'* ]]
+    [ -f "$TEST_ROOT/installed" ]
+    grep 'authorized_keys' "$TEST_ROOT/args" | grep -F -- '-F /dev/null' |
+        grep -F 'StrictHostKeyChecking=yes' | grep -F '/data/ssh/offsite/known_hosts'
     run docker run --rm "${shared[@]}" "${volumes[@]}" "$IMAGE" backup --job documents
     [ "$status" -eq 3 ]
     [[ $output == *DESTINATION_NOT_WRITABLE* ]]

@@ -486,10 +486,18 @@ ssh_editor_fixture() {
     cat > "$TEST_ROOT/bin/ssh-keyscan" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >> "$TEST_ROOT/scans"
+if [ -n "$SCAN_ERROR" ]; then
+    printf '%s\n' "$SCAN_ERROR" >&2
+    exit 1
+fi
 printf '[vault]:2222 %s\n' "$(cat "$TEST_ROOT/server.pub")"
 SH
     cat > "$TEST_ROOT/bin/ssh-copy-id" <<'SH'
 #!/bin/sh
+# The legacy installer only knows -i, -p and -o for this operation.
+for arg do
+    if [ "$arg" = -F ]; then echo 'ERROR: invalid option (-F)' >&2; exit 1; fi
+done
 printf '%s\n' "$*" >> "$TEST_ROOT/install"
 exit "${INSTALL_RC:-0}"
 SH
@@ -502,6 +510,23 @@ SH
     chmod +x "$TEST_ROOT"/bin/*
     keys=$BACKUP_STATE_DIR/data/ssh/offsite
     add=$'10\n2\noffsite\nvault\n2222\nbackupuser\n'
+}
+
+@test "SSH host key lookup explains connection errors without printing server text or changing trust" {
+    ssh_editor_fixture
+    local request=$'10\n2\noffsite\n192.0.2.1\n\nbackupuser\n'
+    SCAN_ERROR='connect: Connection refused (untrusted diagnostic)' run "${edit[@]}" <<< "$request"$'0\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'192.0.2.1:22'*'Connection refused'* && $output != *'untrusted diagnostic'* ]]
+    [ ! -e "$keys/known_hosts" ] && [ ! -e "$TEST_ROOT/install" ]
+    cp "$keys/id_ed25519" "$TEST_ROOT/first"
+    SCAN_ERROR='connect: Network is unreachable' run "${edit[@]}" <<< "$request"$'0\n0'
+    [[ $output == *'Network is unreachable'* ]]
+    SCAN_ERROR='connect: Connection timed out' run "${edit[@]}" <<< "$request"$'0\n0'
+    [[ $output == *'timed out'* ]]
+    [ ! -e "$keys/known_hosts" ] && [ ! -e "$TEST_ROOT/install" ]
+    cmp "$TEST_ROOT/first" "$keys/id_ed25519"
+    unchanged
 }
 
 @test "SSH setup requires explicit fingerprint approval and a second confirmation, then reuses the original key" {
@@ -546,6 +571,7 @@ SH
     [ "$(stat -c %a "$keys/id_ed25519")" = 600 ]
     grep -F -- '-p 2222' "$TEST_ROOT/scans"
     grep -F 'id_ed25519.pub' "$TEST_ROOT/install"
+    grep -F -- '-F /dev/null' "$TEST_ROOT/checks"
     for args in install checks; do
         grep -F -- '-p 2222' "$TEST_ROOT/$args"
         grep -F "$keys/known_hosts" "$TEST_ROOT/$args"

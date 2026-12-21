@@ -1028,11 +1028,30 @@ ssh_key_pair() {
         END {exit (bad || NR!=1)}' "$SSH_KEY.pub"
 }
 
+ssh_scan_failure() {
+    local endpoint=$1:$2 reason
+    [[ $1 != *:* ]] || endpoint="[$1]:$2"
+    # Only show known diagnostics. Scanner output can include untrusted server banners.
+    case $(< "$work/errors") in
+        *'Connection refused'*) reason='Connection refused. Check the SSH port and server.' ;;
+        *'Network is unreachable'*|*'No route to host'*) reason='Network is unreachable. Check routing to the server.' ;;
+        *'timed out'*|*'Timeout'*) reason='Connection timed out. Check the port and firewall.' ;;
+        *'getaddrinfo'*|*'Could not resolve'*) reason='Cannot resolve the hostname. Check the name and DNS.' ;;
+        *'Operation not permitted'*|*'Permission denied'*) reason='Connection blocked. Check network permissions.' ;;
+        *'no matching'*) reason='SSH negotiation failed. Check the SSH algorithms supported by both sides.' ;;
+        *) reason='No supported host key received. Check SSH access to this address and port.' ;;
+    esac
+    ui_error "Cannot obtain an SSH host key for $endpoint. $reason"
+    if [[ $container == yes ]] && awk 'NR > 2 && $1 != "lo:" {exit 1}' /proc/net/dev 2>/dev/null; then
+        ui_info 'The configurator has only loopback networking. Remove network_mode: none or --network none and restart the editor.'
+    fi
+}
+
 ssh_trust_host() {
     local host=$1 port=$2 label=$1 key fingerprint
     [[ $port == 22 ]] || label="[$host]:$port"
     # Pin a single key. Reconstruct the host field ourselves and discard scan comments.
-    key=$(ssh-keyscan -T 10 -p "$port" -t ed25519,ecdsa,rsa "$host" 2>/dev/null |
+    key=$(LC_ALL=C ssh-keyscan -v -T 10 -p "$port" -t ed25519,ecdsa,rsa "$host" 2>"$work/errors" |
         awk '$3 ~ /^[A-Za-z0-9+\/=]+$/ {keys[$2]=$2 " " $3}
             END {
                 if ("ssh-ed25519" in keys) print keys["ssh-ed25519"]
@@ -1041,7 +1060,7 @@ ssh_trust_host() {
                 else if ("ecdsa-sha2-nistp521" in keys) print keys["ecdsa-sha2-nistp521"]
                 else if ("ssh-rsa" in keys) print keys["ssh-rsa"]
                 else exit 1
-            }') || { ui_error 'Cannot obtain an SSH host key. Check the hostname, port and network.'; return 1; }
+            }') || { ssh_scan_failure "$host" "$port"; return 1; }
     fingerprint=$(ssh-keygen -E sha256 -lf - <<< "$key") || { ui_error 'Invalid SSH host key.'; return 1; }
     ui_info "SSH host key for $label  $fingerprint"
     if [[ -e $SSH_KNOWN ]]; then
@@ -1077,6 +1096,16 @@ ssh_probe() {
     if [[ -n $path ]]; then ui_success 'Remote destination is accessible and writable.'
     else ui_success 'Passwordless SSH authentication verified.'; fi
 }
+
+ssh_install_key() (
+    # Older ssh-copy-id scripts reject -F. Apply it only to their ssh calls so
+    # local SSH configuration cannot redirect the installation or add identities.
+    ssh() { command ssh -F /dev/null "$@"; }
+    export -f ssh
+    unset SSH_AUTH_SOCK SSH_ASKPASS DISPLAY
+    HOME=$work SSH_ASKPASS_REQUIRE=never bash "$(type -P ssh-copy-id)" \
+        -i "$SSH_KEY.pub" "${SSH_OPTIONS[@]}" "$SSH_HOST"
+)
 
 ssh_add() {
     local name host port user server tool
@@ -1120,8 +1149,7 @@ ssh_add() {
     ui_info 'The standard SSH client handles the prompt directly. The container does not store your password.'
     ui_info 'Future backups use the dedicated key. Cancelling later cannot revoke a key already installed.'
     confirm 'Continue with SSH setup?' || return 1
-    if ! (unset SSH_AUTH_SOCK SSH_ASKPASS DISPLAY; HOME=$work SSH_ASKPASS_REQUIRE=never \
-        ssh-copy-id -i "$SSH_KEY.pub" "${SSH_OPTIONS[@]}" "$SSH_HOST"); then
+    if ! ssh_install_key; then
         ui_error 'Public key installation failed. Verify any host key change independently before retrying.'
         ui_info "If password login is disabled, ask the remote administrator to authorize $SSH_KEY.pub."
         return 1

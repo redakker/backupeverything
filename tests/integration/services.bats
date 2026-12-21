@@ -364,6 +364,20 @@ SH
     cmp "$TEST_ROOT/out/mirror/documents/note.txt" "$TEST_ROOT/src/documents/note.txt"
 }
 
+@test "editor retrieves a real loopback host key before requesting login" {
+    start_ssh_fixture
+    # Run the installed editor in native mode with the isolated fixture state.
+    cp /usr/local/bin/backup-config "$TEST_ROOT/editor"
+    cp "$BACKUP_CONFIG" "$TEST_ROOT/original"
+    local fingerprint
+    fingerprint=$(ssh-keygen -E sha256 -lf "$TEST_ROOT/host-key.pub" | awk '{print $2}')
+    run bash "$TEST_ROOT/editor" --config "$BACKUP_CONFIG" <<< $'10\n2\nloop\n127.0.0.1\n22083\nbackupuser\ny\nn\n0\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *"$fingerprint"*'Continue with SSH setup'* ]]
+    ssh-keygen -F '[127.0.0.1]:22083' -f "$BACKUP_STATE_DIR/data/ssh/loop/known_hosts" >/dev/null
+    cmp "$TEST_ROOT/original" "$BACKUP_CONFIG"
+}
+
 @test "managed loopback SSH verifies both transfers, retention, host changes and missing credentials" {
     local state_dir="$TEST_ROOT/private state"
     local keys="$state_dir/data/ssh/loop"
