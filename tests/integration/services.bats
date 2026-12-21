@@ -365,11 +365,11 @@ SH
 }
 
 @test "managed loopback SSH verifies both transfers, retention, host changes and missing credentials" {
+    local state_dir="$TEST_ROOT/private state"
+    local keys="$state_dir/data/ssh/loop"
+    # Capture PATH before the fixture prepends its legacy SSH wrapper.
+    local -a managed_job=(env "PATH=$PATH" "BACKUP_STATE_DIR=$state_dir" "${BACKUP[@]}" --job documents)
     start_ssh_fixture
-    # Use the real OpenSSH client without the legacy fixture's alias or key.
-    export PATH=${PATH#*:}
-    export BACKUP_STATE_DIR="$TEST_ROOT/private state"
-    local keys="$BACKUP_STATE_DIR/data/ssh/loop"
     (umask 077; mkdir -p "$keys")
     cp "$TEST_ROOT/client-key" "$keys/id_ed25519"
     cp "$TEST_ROOT/client-key.pub" "$keys/id_ed25519.pub"
@@ -379,7 +379,7 @@ SH
         .jobs[0].copies=[{"name":"archives","connection":"loop","destination":strenv(TEST_ROOT)+"/remote","retention_count":1},
         {"name":"files","connection":"loop","destination":strenv(TEST_ROOT)+"/plain","compress":false}]' "$BACKUP_CONFIG"
     for _ in 1 2; do
-        run "${BACKUP[@]}" --job documents
+        run "${managed_job[@]}"
         [ "$status" -eq 0 ]
     done
     local archives=("$TEST_ROOT"/remote/*.tar.gz)
@@ -387,19 +387,19 @@ SH
     tar -tzf "${archives[0]}" | grep 'note.txt'
     cmp "$TEST_ROOT/src/documents/note.txt" "$TEST_ROOT/plain$TEST_ROOT/src/documents/note.txt"
     printf '[127.0.0.1]:22083 %s\n' "$(cat "$keys/id_ed25519.pub")" > "$keys/known_hosts"
-    run "${BACKUP[@]}" --job documents
+    run "${managed_job[@]}"
     [ "$status" -eq 3 ]
     [[ $output == *'host key verification failed'* ]]
     rm "$keys/known_hosts"
-    run "${BACKUP[@]}" --job documents
+    run "${managed_job[@]}"
     [ "$status" -eq 3 ]
     [[ $output == *'trusted host key'* ]]
     rm "$keys/id_ed25519"
-    run "${BACKUP[@]}" --job documents
+    run "${managed_job[@]}"
     [ "$status" -eq 3 ]
     [[ $output == *'private key'* ]]
     [ -s "${archives[0]}" ]
-    run grep -ER 'PRIVATE KEY|AAAAC3NzaC1lZDI1NTE5' "$BACKUP_STATE_DIR/logs" "$BACKUP_STATE_DIR/jobs" "$BACKUP_STATE_DIR/data/statistics.json"
+    run grep -ER 'PRIVATE KEY|AAAAC3NzaC1lZDI1NTE5' "$state_dir/logs" "$state_dir/jobs" "$state_dir/data/statistics.json"
     [ "$status" -eq 1 ]
 }
 
@@ -425,15 +425,14 @@ SH
 cat >> "$TEST_ROOT/messages"
 SH
     chmod +x "$TEST_ROOT"/bin/*
-    export PATH="$TEST_ROOT/bin:$PATH"
     yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq" > "$BACKUP_RUN_DIR/config.json"
     printf '%s\n' "$BACKUP_CONFIG" > "$BACKUP_RUN_DIR/config.source"
-    run "${BACKUP[@]}" --job documents --dry-run
+    run env "PATH=$TEST_ROOT/bin:$PATH" "${BACKUP[@]}" --job documents --dry-run
     [ "$status" -eq 0 ]
     [[ $output != *'PRIVATE KEY'* && $output != *'AAAAC3Nza'* ]]
     [ ! -e "$TEST_ROOT/args" ] && [ ! -e "$TEST_ROOT/messages" ]
     yq -i '.ssh_connections.vault.host="other"' "$BACKUP_CONFIG"
-    run "${BACKUP[@]}" --scheduled --job documents
+    run env "PATH=$TEST_ROOT/bin:$PATH" "${BACKUP[@]}" --scheduled --job documents
     [ "$status" -eq 3 ]
     [[ $output == *'authentication failed'* && $output != *'sensitive-server'* ]]
     grep -F 'backupuser@vault' "$TEST_ROOT/args"
