@@ -43,15 +43,27 @@ ssh_paths() {
 }
 
 managed_ssh() {
-    local name=$1 server=$2 connect=${3:-10}
+    local name=$1 server=$2 connect=${3:-10} known_host
     SSH_ERROR="Missing SSH connection '$name'."
     [[ -n $server && $server != null ]] || return 1
     ssh_paths "$name" || return 1
     SSH_HOST=$(jq -er '.username+"@"+.host' <<< "$server") || return 1
     SSH_PORT=$(jq -er '.port // 22' <<< "$server") || return 1
+    known_host=$(jq -er '.host' <<< "$server") || return 1
+    [[ $SSH_PORT == 22 ]] || known_host="[$known_host]:$SSH_PORT"
+    # ssh-keyscan stores the approved key type. Restrict negotiation to it so
+    # a server offering multiple types cannot select an unpinned ECDSA key.
+    SSH_HOSTKEY_ALGORITHMS=$(ssh-keygen -F "$known_host" -f "$SSH_KNOWN" 2>/dev/null |
+        awk '$2 ~ /^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa)$/ {print $2}' |
+        sort -u | paste -sd, -) || return 1
+    [[ -n $SSH_HOSTKEY_ALGORITHMS ]] || {
+        SSH_ERROR="No supported trusted host key found for '$name'."
+        return 1
+    }
     # Keep shared options portable to older ssh-copy-id versions (-p and -o).
     SSH_OPTIONS=(-p "$SSH_PORT" -o "ConnectTimeout=$connect"
         -o 'IdentitiesOnly=yes' -o 'IdentityAgent=none' -o 'StrictHostKeyChecking=yes'
+        -o "HostKeyAlgorithms=$SSH_HOSTKEY_ALGORITHMS"
         -o 'GlobalKnownHostsFile=/dev/null' -o "UserKnownHostsFile=\"$SSH_KNOWN\""
         -o 'UpdateHostKeys=no' -o 'ClearAllForwardings=yes' -o "IdentityFile=\"$SSH_KEY\"")
     SSH_FLAGS=(-F /dev/null "${SSH_OPTIONS[@]}" -oBatchMode=yes -oPreferredAuthentications=publickey
