@@ -1100,6 +1100,8 @@ ssh_probe() {
 ssh_install_key() (
     # Older ssh-copy-id scripts reject -F. Apply it only to their ssh calls so
     # local SSH configuration cannot redirect the installation or add identities.
+    # The child Bash running ssh-copy-id calls this exported function.
+    # shellcheck disable=SC2317
     ssh() { command ssh -F /dev/null "$@"; }
     export -f ssh
     unset SSH_AUTH_SOCK SSH_ASKPASS DISPLAY
