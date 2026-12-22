@@ -1095,6 +1095,7 @@ ssh_probe() {
     fi
     if [[ -n $path ]]; then ui_success 'Remote destination is accessible and writable.'
     else ui_success 'Passwordless SSH authentication verified.'; fi
+    ui_warning 'SSH backups require rsync, Bash and GNU coreutils on the remote server.'
 }
 
 ssh_install_key() (
@@ -1146,6 +1147,8 @@ ssh_add() {
     # ssh-copy-id needs scratch space under ~/.ssh even in the read-only editor image.
     mkdir -p -- "$work/.ssh" || return 1
     ui_section 'SSH Authentication Setup'
+    ui_warning 'The remote server must have rsync installed for SSH backups to work.'
+    ui_info 'Also required on the remote server are Bash and GNU coreutils.'
     ui_info "You may need the remote user's password once to install the public key."
     ui_info 'BackupEverything does not read, store, or log your password.'
     ui_info 'The standard SSH client handles the prompt directly. The container does not store your password.'

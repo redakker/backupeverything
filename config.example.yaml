@@ -77,6 +77,7 @@ jobs:
     # force: true  # Allow creating this destination after validating the sources.
     # Remote copies need SSH key authentication. Choose SSH Connections > Add SSH connection
     # to install and test a dedicated key in data/ssh. No remote password is stored.
+    # The remote server must also have rsync, Bash and GNU coreutils installed.
     # copies:
     #   - name: offsite
     #     connection: example
@@ -123,6 +124,7 @@ jobs:
       # choose SSH Connections > Add SSH connection in the configuration editor.
       # It creates a dedicated key in data/ssh, installs the public key on the server
       # and verifies passwordless login. BackupEverything never stores the SSH password.
+      # The remote server must have rsync, Bash and GNU coreutils installed.
       - name: offsite
         connection: example
         destination: /srv/backup/application

@@ -16,6 +16,7 @@ jobs:
     # choose SSH Connections > Add SSH connection in the configuration editor.
     # It creates a dedicated key in data/ssh, installs the public key on the server
     # and verifies passwordless login. BackupEverything never stores the SSH password.
+    # The remote server must have rsync, Bash and GNU coreutils installed.
     # copies:
     #   - name: offsite
     #     connection: offsite
