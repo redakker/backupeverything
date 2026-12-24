@@ -132,3 +132,21 @@ jobs:
         connect_timeout_seconds: 10
         transfer_timeout_seconds: 3600
         retention_count: 14
+
+  # Pull from a named SSH connection. All sources are directories on that server.
+  # The mirror, archives and any additional archive copies stay local.
+  # See examples/pull-backup for a selective Compose deployment and a remote database dump.
+  # - name: incoming
+  #   schedule: "30 2 * * *"
+  #   source_connection: example
+  #   connect_timeout_seconds: 10
+  #   transfer_timeout_seconds: 3600
+  #   sources: ["/srv/shared files"]
+  #   destination: /srv/backupeverything/backups/incoming
+  #   force: true
+  #   archive: {enabled: true, force: true, retention_count: 7}
+  #   pre_commands:
+  #     - {run_on: source, command: 'test -r "/srv/shared files"'}
+  #   post_commands:
+  #     - {run_on: destination, command: 'printf "Local archive ready\n"'}
+  # Omit run_on to keep commands in the local backup runtime for any direction.

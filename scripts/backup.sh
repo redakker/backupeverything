@@ -49,6 +49,7 @@ list_jobs() {
         if previous=$(read_report "$name"); then status=$(jq -r '.status' <<< "$previous"); fi
         jq -r --arg status "$status" '
           "\(.name)  enabled=\(.enabled)  schedule=\(.schedule)  status=\($status)\n" +
+          "  direction: \(.direction)" + (if .source_connection then "  source_connection: \(.source_connection)" else "" end) + "\n" +
           "  sources: \([.sources[].path] | join(", "))\n  destination: \(.destination)\n" +
           "  archive: \(.archive.enabled and .archive.directory!=null)  copies: " +
           ([.copies[] | "\(.name)=\(.destination) (\(if .compress==false then "rsync" else "tar.gz" end))"] | join(", "))' <<< "$row"

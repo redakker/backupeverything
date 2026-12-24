@@ -458,3 +458,285 @@ SH
         "$TEST_ROOT/messages" "$BACKUP_STATE_DIR/logs" "$BACKUP_STATE_DIR/jobs" "$BACKUP_RUN_DIR/config.json"
     [ "$status" -eq 1 ]
 }
+
+pull_fixture() {
+    local keys=$BACKUP_STATE_DIR/data/ssh/loop
+    local original_path=$PATH
+    start_ssh_fixture
+    rm "$TEST_ROOT/bin/ssh"
+    export PATH=$TEST_ROOT/bin:$original_path
+    (umask 077; mkdir -p "$keys")
+    cp "$TEST_ROOT/client-key" "$keys/id_ed25519"
+    cp "$TEST_ROOT/client-key.pub" "$keys/id_ed25519.pub"
+    printf '[127.0.0.1]:22083 %s\n' "$(cat "$TEST_ROOT/host-key.pub")" > "$keys/known_hosts"
+    cat >> "$BACKUP_CONFIG" <<YAML
+    source_connection: loop
+    preserve_path: false
+    exclude: ['*.tmp']
+    archive: {enabled: true, directory: $ARCHIVES, force: true, retention_count: 1}
+ssh_connections:
+  loop: {host: 127.0.0.1, port: 22083, username: root}
+YAML
+}
+
+@test "offline pull validation and preview show the plan without touching data, SSH, hooks or statistics" {
+    cat >> "$BACKUP_CONFIG" <<YAML
+    source_connection: offline
+    archive: {enabled: true, force: true, retention_count: 2}
+    pre_commands: [{run_on: source, command: 'touch $TEST_ROOT/hidden-command'}]
+    post_commands: [{run_on: destination, command: 'touch $TEST_ROOT/hidden-command'}]
+ssh_connections:
+  offline: {host: offline.invalid, username: reader}
+YAML
+    yq -i '.jobs[0].sources=["/missing remote"]' "$BACKUP_CONFIG"
+    mkdir "$TEST_ROOT/bin"
+    cat > "$TEST_ROOT/bin/ssh" <<'SH'
+#!/bin/sh
+touch "$TEST_ROOT/contacted"
+exit 1
+SH
+    cp "$TEST_ROOT/bin/ssh" "$TEST_ROOT/bin/rsync"
+    chmod +x "$TEST_ROOT"/bin/*
+    export PATH=$TEST_ROOT/bin:$PATH
+    "${BACKUP[@]}" --validate
+    run "${BACKUP[@]}" --job documents --dry-run
+    [ "$status" -eq 0 ]
+    [[ $output == *'direction=pull'*'source_connection=offline'*'pre-command 1'*'source (SSH'*'post-command 1'*'destination (local)'* ]]
+    [[ $output == *'Rsync preview'*'/missing remote'*'mirror/missing remote'*'tar.gz'*'keep 2'* ]]
+    [[ $output != *hidden-command* && $output != *id_ed25519* ]]
+    [ ! -e "$TEST_ROOT/hidden-command" ]
+    [ ! -e "$TEST_ROOT/contacted" ]
+    [ ! -e "$BACKUP_STATE_DIR" ]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+}
+
+@test "managed pull uses literal paths, ordered hooks, incremental stats, scoped deletion and local history" {
+    pull_fixture
+    export REMOTE_TREE="$TEST_ROOT/src/reader's docs; \$(false)"
+    mv "$TEST_ROOT/src/documents" "$REMOTE_TREE"
+    printf ignore > "$REMOTE_TREE/ignore.tmp"
+    cat > "$TEST_ROOT/hooks.yaml" <<YAML
+pre_commands:
+  - 'printf first > $TEST_ROOT/order'
+  - run_on: source
+    command: |
+      test -n "\$SSH_CONNECTION" || exit 1
+      printf second >> $TEST_ROOT/order
+      printf sensitive-hook-output
+post_commands:
+  - {run_on: destination, command: 'test -z "\$SSH_CONNECTION" && printf third >> $TEST_ROOT/order'}
+  - {run_on: source, command: 'test -n "\$SSH_CONNECTION" && printf fourth >> $TEST_ROOT/order'}
+YAML
+    unset SSH_CONNECTION
+    yq -i ".jobs[0].sources=[strenv(REMOTE_TREE)] | .jobs[0].sync.delete=true |
+        .jobs[0] *= load(\"$TEST_ROOT/hooks.yaml\")" "$BACKUP_CONFIG"
+    local target="$TEST_ROOT/out/mirror/${REMOTE_TREE##*/}"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 0 ]
+    [ "$(cat "$TEST_ROOT/order")" = firstsecondthirdfourth ]
+    [[ $output != *sensitive-hook-output* ]]
+    cmp "$target/note.txt" "$REMOTE_TREE/note.txt"
+    [ ! -e "$target/ignore.tmp" ]
+    [ "$(read_state '.direction')" = pull ]
+    [ "$(read_state '.source_connection')" = loop ]
+    jq -e '.jobs.documents.last_transferred_bytes==14' "$BACKUP_STATE_DIR/data/statistics.json"
+    touch "$target/remove" "$TEST_ROOT/out/mirror/unrelated"
+    "${BACKUP[@]}" --job documents
+    [ ! -e "$target/remove" ]
+    [ -f "$TEST_ROOT/out/mirror/unrelated" ]
+    local files=("$ARCHIVES"/*.tar.gz)
+    [ "${#files[@]}" -eq 1 ]
+    tar -xOzf "${files[0]}" -- "${REMOTE_TREE##*/}/note.txt" | cmp - "$REMOTE_TREE/note.txt"
+    jq -e '.jobs.documents | .successful_executions==2 and .last_transferred_bytes==0' "$BACKUP_STATE_DIR/data/statistics.json"
+}
+
+@test "pull checks all sources, disk and required pre-commands before creating the mirror" {
+    pull_fixture
+    yq -i '.jobs[0].sources += [strenv(TEST_ROOT)+"/missing"]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = SOURCE_NOT_FOUND ]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+    yq -i '.jobs[0].sync.min_free_space_mb=1000000000' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = INSUFFICIENT_SPACE ]
+    yq -i 'del(.jobs[0].sync) | .jobs[0].pre_commands=[{"run_on":"source","command":"exit 27"}]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = PRE_COMMAND_FAILED ]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+    yq -i '.jobs[0].pre_commands=[{"run_on":"source","command":"sleep 5","timeout_seconds":1}]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = COMMAND_TIMEOUT ]
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+}
+
+@test "failed transfer, continued pre-command and failed post-command preserve prior pull history" {
+    pull_fixture
+    "${BACKUP[@]}" --job documents
+    local last original
+    last=$(read_state .last_success_at)
+    original=$(find "$ARCHIVES" -name '*.tar.gz')
+    printf 'changed\n' > "$TEST_ROOT/src/documents/note.txt"
+    yq -i '.jobs[0].post_commands=[{"run_on":"source","command":"touch "+strenv(TEST_ROOT)+"/post"}]' "$BACKUP_CONFIG"
+    cat > "$TEST_ROOT/bin/rsync" <<'SH'
+#!/usr/bin/env bash
+printf incomplete > "${!#}/note.txt"
+exit 23
+SH
+    chmod +x "$TEST_ROOT/bin/rsync"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = RSYNC_FAILED ]
+    [ "$(cat "$TEST_ROOT/out/mirror/documents/note.txt")" = 'first version' ]
+    [ ! -e "$TEST_ROOT/post" ]
+    [ "$(find "$ARCHIVES" -type f)" = "$original" ]
+    rm "$TEST_ROOT/bin/rsync"
+    yq -i '.jobs[0].pre_commands=[{"run_on":"source","command":"exit 2","continue_on_error":true}]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 3 ]
+    [ -s "$original" ]
+    [ -f "$TEST_ROOT/post" ]
+    yq -i '.jobs[0].pre_commands=[] | .jobs[0].post_commands[0].command="exit 9"' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = POST_COMMAND_FAILED ]
+    [ "$(read_state .last_success_at)" = "$last" ]
+    [ -s "$original" ]
+    jq -e '.jobs.documents | .successful_executions==1 and .failed_executions==3 and
+        .last_failed_execution!=null' "$BACKUP_STATE_DIR/data/statistics.json"
+}
+
+@test "pull classifies authentication, timeout and unreadable source failures without publishing server text" {
+    pull_fixture
+    yq -i '.mqtt={"enabled":true,"host":"broker"}' "$BACKUP_CONFIG"
+    cat > "$TEST_ROOT/bin/mosquitto_pub" <<'SH'
+#!/bin/sh
+cat >> "$TEST_ROOT/messages"
+SH
+    cat > "$TEST_ROOT/bin/ssh" <<'SH'
+#!/bin/sh
+echo "Permission denied (publickey). private-diagnostic" >&2
+exit "$SSH_RC"
+SH
+    chmod +x "$TEST_ROOT"/bin/*
+    for rc in 255 124 44; do
+        run env SSH_RC="$rc" "${BACKUP[@]}" --job documents
+        [ "$status" -eq 1 ]
+        [[ $output != *private-diagnostic* ]]
+        case $rc in
+            255) [[ $output == *'authentication failed'* ]] ;;
+            124) [ "$(read_state '.errors[0].code')" = REMOTE_UNREACHABLE ] ;;
+            44) [[ $output == *'readable'* ]] ;;
+        esac
+    done
+    [ ! -e "$TEST_ROOT/out/mirror" ]
+    jq -es 'any(.[]; .status=="failed" and .source_connection=="loop" and .errors[0].code=="REMOTE_UNREACHABLE")' "$TEST_ROOT/messages"
+    run grep -ER 'private-diagnostic|PRIVATE KEY|known_hosts|id_ed25519' "$TEST_ROOT/messages" "$BACKUP_STATE_DIR/logs"
+    [ "$status" -eq 1 ]
+}
+
+@test "push destination commands use the copy SSH host, source and legacy hooks stay local" {
+    start_ssh_fixture
+    unset SSH_CONNECTION
+    cat >> "$BACKUP_CONFIG" <<YAML
+    copies: [{name: remote, destination: "$REMOTE_DESTINATION", compress: false}]
+    pre_commands:
+      - {run_on: source, command: 'test -z "\$SSH_CONNECTION" && printf local > $TEST_ROOT/order'}
+      - {run_on: destination, command: 'test -n "\$SSH_CONNECTION" && printf remote >> $TEST_ROOT/order'}
+    post_commands: ['test -z "\$SSH_CONNECTION" && printf done >> $TEST_ROOT/order']
+YAML
+    "${BACKUP[@]}" --job documents
+    [ "$(cat "$TEST_ROOT/order")" = localremotedone ]
+}
+
+@test "mixed jobs continue past an offline source and scheduled pulls reuse the validated snapshot" {
+    pull_fixture
+    cp -a "$BACKUP_STATE_DIR/data/ssh/loop" "$BACKUP_STATE_DIR/data/ssh/second"
+    cat >> "$BACKUP_CONFIG" <<'YAML'
+  unavailable: {host: missing.invalid, username: backup}
+YAML
+    yq -i '.ssh_connections.second=.ssh_connections.loop |
+        .jobs[0].source_connection="unavailable" |
+        .jobs += [
+          {"name":"lab","schedule":"0 1 * * *","source_connection":"loop","sources":[strenv(TEST_ROOT)+"/src/documents"],
+           "force":true,"destination":strenv(TEST_ROOT)+"/out/lab"},
+          {"name":"lab2","schedule":"0 2 * * *","source_connection":"loop","sources":[strenv(TEST_ROOT)+"/src/others"],
+           "force":true,"destination":strenv(TEST_ROOT)+"/out/lab2"},
+          {"name":"vps","schedule":"0 3 * * *","source_connection":"second","sources":[strenv(TEST_ROOT)+"/src/documents"],
+           "force":true,"destination":strenv(TEST_ROOT)+"/out/vps"},
+          {"name":"local","schedule":"0 4 * * *","sources":[strenv(TEST_ROOT)+"/src/documents"],
+           "force":true,"destination":strenv(TEST_ROOT)+"/out/local"},
+          {"name":"push","schedule":"0 5 * * *","sources":[strenv(TEST_ROOT)+"/src/documents"],
+           "force":true,"destination":strenv(TEST_ROOT)+"/out/push",
+           "copies":[{"name":"send","connection":"loop","destination":strenv(TEST_ROOT)+"/remote","compress":false}]}
+        ]' "$BACKUP_CONFIG"
+    run "${BACKUP[@]}" --all
+    [ "$status" -eq 1 ]
+    [ "$(read_state .status documents)" = failed ]
+    for job in lab lab2 vps local push; do
+        [ "$(read_state .status "$job")" = success ]
+    done
+    cmp "$TEST_ROOT/src/documents/note.txt" "$TEST_ROOT/remote$TEST_ROOT/src/documents/note.txt"
+    mkdir -p "$BACKUP_RUN_DIR"
+    yq -o=json '.' "$BACKUP_CONFIG" | jq -ces --arg tz UTC -f "$APP/lib/config.jq" > "$BACKUP_RUN_DIR/config.json"
+    printf '%s\n' "$BACKUP_CONFIG" > "$BACKUP_RUN_DIR/config.source"
+    printf 'jobs: []\n' > "$BACKUP_CONFIG"
+    printf update > "$TEST_ROOT/src/documents/note.txt"
+    "${BACKUP[@]}" --scheduled --job vps
+    cmp "$TEST_ROOT/src/documents/note.txt" "$TEST_ROOT/out/vps$TEST_ROOT/src/documents/note.txt"
+    jq -e '.jobs.vps.successful_executions==2 and .jobs.documents.failed_executions==1' "$BACKUP_STATE_DIR/data/statistics.json"
+}
+
+@test "pull checks space for the staged bytes again before updating the mirror" {
+    pull_fixture
+    # The first checks pass with a 0 MiB reserve, but a second copy of the
+    # received 14-byte file cannot fit on this filesystem.
+    cat > "$TEST_ROOT/bin/df" <<'SH'
+#!/bin/sh
+printf 'Avail IFree\n10 100\n'
+SH
+    chmod +x "$TEST_ROOT/bin/df"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = INSUFFICIENT_SPACE ]
+    [ ! -e "$TEST_ROOT/out/mirror/documents/note.txt" ]
+    [ -z "$(find "$TEST_ROOT/out/mirror" -name '.pull.*')" ]
+    [ ! -e "$ARCHIVES" ]
+}
+
+@test "a remote dump created by a hook survives failed local archiving and is cleaned up only after success" {
+    pull_fixture
+    cat > "$TEST_ROOT/export.yaml" <<YAML
+sources: [$TEST_ROOT/export]
+pre_commands:
+  - run_on: source
+    command: |
+      set -eu
+      mkdir -p $TEST_ROOT/export
+      test -f $TEST_ROOT/export/app.dump || printf dump > $TEST_ROOT/export/app.dump
+post_commands:
+  - run_on: source
+    command: rm -f $TEST_ROOT/export/app.dump
+YAML
+    yq -i ".jobs[0] *= load(\"$TEST_ROOT/export.yaml\")" "$BACKUP_CONFIG"
+    ln -s /bin/false "$TEST_ROOT/bin/tar"
+    run "${BACKUP[@]}" --job documents
+    [ "$status" -eq 1 ]
+    [ "$(read_state '.errors[0].code')" = ARCHIVE_FAILED ]
+    [ "$(cat "$TEST_ROOT/export/app.dump")" = dump ]
+    cmp "$TEST_ROOT/export/app.dump" "$TEST_ROOT/out/mirror/export/app.dump"
+    [ -z "$(find "$ARCHIVES" -type f)" ]
+    unlink "$TEST_ROOT/bin/tar"
+    "${BACKUP[@]}" --job documents
+    [ ! -e "$TEST_ROOT/export/app.dump" ]
+    local files=("$ARCHIVES"/*.tar.gz)
+    [ "$(tar -xOzf "${files[0]}" export/app.dump)" = dump ]
+    cp "$BACKUP_STATE_DIR/data/statistics.json" "$TEST_ROOT/before"
+    "${BACKUP[@]}" --job documents --dry-run
+    cmp "$TEST_ROOT/before" "$BACKUP_STATE_DIR/data/statistics.json"
+    [ -s "${files[0]}" ]
+    [ ! -e "$TEST_ROOT/export/app.dump" ]
+}

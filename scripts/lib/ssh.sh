@@ -70,6 +70,19 @@ managed_ssh() {
                -oServerAliveInterval=10 -oServerAliveCountMax=2)
 }
 
+# SSH joins command arguments as shell text. Send the literal path on stdin,
+# separate from this fixed login-shell command. No remote Bash or GNU tools.
+# shellcheck disable=SC2016
+SSH_SOURCE_CHECK='
+    command -v rsync >/dev/null 2>&1 || exit 45
+    IFS= read -r path || exit 44
+    [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ] || exit 44
+    while [ -n "$path" ]; do
+        [ ! -L "$path" ] || exit 44
+        path=${path%/*}
+    done
+'
+
 # Translate only recognizable client diagnostics. Never forward arbitrary server text to MQTT.
 ssh_failure() {
     local name=$1 rc=$2 message=$3
@@ -77,6 +90,10 @@ ssh_failure() {
     case $rc in
         43) SSH_FAILURE_CODE=DESTINATION_NOT_WRITABLE
             SSH_ERROR="Remote directory for '$name' must exist, be writable and searchable. Check for symlinks or conflicting files." ;;
+        44) SSH_FAILURE_CODE=SOURCE_NOT_FOUND
+            SSH_ERROR="Remote source for '$name' must be a readable, searchable directory without symlink components." ;;
+        45) SSH_FAILURE_CODE=RSYNC_FAILED
+            SSH_ERROR="rsync is missing from the SSH user's PATH on '$name'." ;;
         124) SSH_FAILURE_CODE=REMOTE_UNREACHABLE
             SSH_ERROR="SSH operation timed out for '$name'." ;;
         255)

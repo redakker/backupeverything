@@ -53,7 +53,8 @@ def source($f):
   | mount_fields($f) | mount_rules($f; .path);
 def hook($f):
   if type == "string" then {command: .} else . end
-  | object($f; ["command","timeout_seconds","continue_on_error"])
+  | object($f; ["command","timeout_seconds","continue_on_error","run_on"])
+  | field($f; "run_on"; enum($f + ".run_on"; ["source","destination"]))
   | .command |= check($f + ".command"; type == "string" and length > 0 and (explode | all(. != 0));
       "expected nonempty shell text without NUL")
   | field($f; "timeout_seconds"; integer($f + ".timeout_seconds"; 1; 86400))
@@ -82,6 +83,12 @@ def ssh_connections:
         | .host |= check($f+".host"; clean and ssh_host; "expected a hostname or IP address")
         | .username |= check($f+".username"; clean and test("^[A-Za-z0-9_][A-Za-z0-9_.-]*$"); "invalid SSH username")
         | {port:22} + . | .port |= integer($f+".port";1;65535)));
+def ssh_timeouts($f):
+  field($f; "connect_timeout_seconds"; integer($f + ".connect_timeout_seconds"; 1; 300))
+  | field($f; "transfer_timeout_seconds"; integer($f + ".transfer_timeout_seconds"; 1; 86400));
+def ssh_defaults: {connect_timeout_seconds:10,transfer_timeout_seconds:3600};
+def remote_host($server):
+  $server.username+"@"+($server.host | if contains(":") then "["+.+"]" else . end);
 def copy($f):
   object($f; ["name","connection","destination","compress","force","required_mount","sentinel","retention_count",
                "min_free_space_mb","connect_timeout_seconds","transfer_timeout_seconds"])
@@ -93,8 +100,7 @@ def copy($f):
   | mount_fields($f)
   | field($f; "retention_count"; integer($f + ".retention_count"; 0; 100000))
   | field($f; "min_free_space_mb"; integer($f + ".min_free_space_mb"; 0; 1000000000))
-  | field($f; "connect_timeout_seconds"; integer($f + ".connect_timeout_seconds"; 1; 300))
-  | field($f; "transfer_timeout_seconds"; integer($f + ".transfer_timeout_seconds"; 1; 86400))
+  | ssh_timeouts($f)
   | if .connection==null and (.destination | startswith("/")) then
       .destination |= data_path($f + ".destination")
       | check($f + ".compress"; has("compress") | not; "compression selection applies only to SSH copies")
@@ -115,15 +121,14 @@ def copy($f):
       end
       | check($f; (has("required_mount") or has("sentinel")) | not; "mount checks apply only to local copies")
       | check($f + ".force"; has("force") | not; "destination creation applies only to local copies")
-      | {compress:true,connect_timeout_seconds:10,transfer_timeout_seconds:3600} + .
+      | ssh_defaults + {compress:true} + .
     end
   | {retention_count:5} + .;
 # Only the validated snapshot uses rsync's remote syntax. Keep editor drafts sparse.
 def resolve_copies($connections; $f):
   field($f; "copies"; map(if .connection then
     ($connections[.connection] // fail($f+".copies[].connection"; "unknown SSH connection " + .connection)) as $server
-    | ($server.host | if contains(":") then "["+.+"]" else . end) as $host
-    | .destination = ($server.username+"@"+$host+":"+.destination)
+    | .destination = (remote_host($server)+":"+.destination)
     else . end));
 def sync($f):
   object($f; ["delete","min_free_space_mb","hardlinks","acls","xattrs"])
@@ -165,16 +170,43 @@ def derive_archive:
                    | .min_free_space_mb //= $job.sync.min_free_space_mb)
     else . end;
 
+def remote_copy: .connection!=null or ((.destination // "") | startswith("/") | not);
+def direction:
+  if .source_connection then "pull" elif any(.copies[]; remote_copy) then "push" else "local" end;
+def endpoints($connections; $f):
+  .direction = direction
+  | if .direction=="pull" then
+      .source_connection as $id
+      | check($f+".source_connection"; $connections[$id]!=null; "unknown SSH connection "+$id)
+      | .source_host=remote_host($connections[$id])
+      | check($f+".copies"; all(.copies[]; remote_copy|not);
+          "remote-to-remote backups are unsupported. Remove SSH copies or override inherited copies with []")
+      | check($f+".sources"; all(.sources[]; .required_mount==null and .sentinel==null);
+          "required_mount and sentinel apply only to local sources")
+      # --protect-args bypasses the remote shell, but rsync still expands source globs.
+      | check($f+".sources"; all(.sources[].path; test("[*?\\[\\\\]")|not);
+          "use literal remote directories without rsync wildcards or backslashes")
+      | ssh_timeouts($f) | ssh_defaults + .
+    else
+      check($f; (has("connect_timeout_seconds") or has("transfer_timeout_seconds"))|not;
+          "job SSH timeouts require source_connection")
+      | check($f+".copies"; ([.copies[]|select(remote_copy)]|length)<=1 or
+          all(.pre_commands[],.post_commands[]; .run_on!="destination");
+          "destination commands require one unambiguous SSH copy. Split the push job or omit run_on")
+    end;
+
 def job($defaults; $connections):
   ("jobs[" + (if type == "object" and (.name | clean) then .name else "?" end) + "]") as $f
-  | object($f; job_fields + ["name","schedule","sources","destination","force"])
+  | object($f; job_fields + ["name","schedule","sources","destination","force","source_connection",
+                              "connect_timeout_seconds","transfer_timeout_seconds"])
+  | field($f; "source_connection"; identifier($f+".source_connection"))
   | .name |= identifier($f + ".name")
   | .schedule |= schedule($f + ".schedule")
   | .sources |= (list($f + ".sources"; source($f + ".sources[]"))
                  | check($f + ".sources"; length > 0; "at least one source is required"))
   | .destination |= data_path($f + ".destination")
   | field($f; "force"; boolean($f + ".force"))
-  | options($f) | resolve_copies($connections; $f) | $defaults * .
+  | options($f) | resolve_copies($connections; $f) | $defaults * . | endpoints($connections; $f)
   | . as $job
   | .sources |= map(. + {target: (if $job.preserve_path then .path[1:] else (.path | split("/") | last) end)})
   | .sources as $sources
@@ -258,10 +290,18 @@ def paths:
     (if .archive.enabled and .archive.directory then local_write($job; "archive.directory"; .archive.directory) else empty end),
     (.copies[] | . as $copy | local_write($job; ("copies[" + .name + "].destination"); .destination)
       | if $copy.connection then .port=$connections[$copy.connection].port else . end),
-    (.sources[] | {job:$job,field:"sources",path:.path,write:false}),
+    (.source_connection as $id | .sources[] | {job:$job,field:"sources",path:.path,write:false}
+      | if $id then $connections[$id] as $server
+        | .path=(remote_host($server)+":"+.path) | .port=$server.port else . end),
     ([.sentinel.path, .archive.sentinel.path, .copies[].sentinel.path, .sources[].sentinel.path][] |
       select(. != null) | {job:$job,field:"sentinel.path",path:.,write:false})
   ] + [.logging | if has("directory") then local_write(""; "logging.directory"; .directory) else empty end];
+# A push account may be able to write to another user's pull source.
+# Preserve the legacy comparison for pairs of copy destinations.
+def same_remote($a; $b; $left; $right):
+  ($a.port//22)==($b.port//22) and
+  (if $a.write and $b.write then $left==$right
+   else ($left|split("@")|last|ascii_downcase)==($right|split("@")|last|ascii_downcase) end);
 def validate_conflicts:
   paths as $paths
   | reduce range(0; $paths|length) as $i (.;
@@ -271,7 +311,9 @@ def validate_conflicts:
         | if ($a.write or $b.write)
              and (if ($a.path | startswith("/")) and ($b.path | startswith("/"))
                   then overlap($a.path; $b.path)
-                  elif $ap[0] == $bp[0] and ($a.port//22)==($b.port//22) then overlap($ap[1]; $bp[1])
+                  elif ($a.path|startswith("/")|not) and ($b.path|startswith("/")|not) and
+                       same_remote($a; $b; $ap[0]; $bp[0])
+                  then overlap("/"+($ap[1:]|join(":/")); "/"+($bp[1:]|join(":/")))
                   else false end)
           then fail(($a.job + " " + $a.field); $a.path + " overlaps " + $b.job + " " + $b.field + " " + $b.path)
           else . end));
@@ -295,7 +337,7 @@ if $ARGS.named.inspect == "draft" then
   .[0] | root_defaults | .mqtt |= mqtt_defaults | topic_default
   | .defaults |= (. as $raw | try options("defaults") catch $raw)
   | .jobs |= map(. as $raw | try options("job") catch $raw)
-  | .defaults as $defaults | .jobs |= map($defaults * . | derive_archive)
+  | .defaults as $defaults | .jobs |= map($defaults * . | derive_archive | .direction=direction)
 elif $ARGS.named.inspect == "schedule" then .[0] | schedule("schedule")
 elif $ARGS.named.inspect == "mqtt" then .[0] | mqtt
 elif $ARGS.named.inspect == "copy" then .[0] | copy("copy")

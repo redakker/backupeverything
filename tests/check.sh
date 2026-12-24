@@ -25,7 +25,7 @@ for compose in docker-compose.yaml examples/*/docker-compose.yaml; do
         (.services.backup.build.args.BACKUP_BASE_IMAGE == "${BACKUP_BASE_IMAGE:-debian:trixie-slim}")' \
         -- "$compose" >/dev/null
 done
-# The pull-based deployment uses the same mounts, state, and runtime settings as the local build.
+# The published-image deployment uses the same mounts, state, and runtime settings as the local build.
 # shellcheck disable=SC2016
 yq -e '.services.backup.image == "${BACKUP_IMAGE:-ghcr.io/redakker/backupeverything:latest-legacy}"' \
     docker-compose.image.example.yaml >/dev/null
@@ -74,6 +74,9 @@ for readme in README.md README.hu.md; do
             exit 1
         }
     done
+    # Keep both central-server walkthroughs runnable with the selective binds.
+    awk '/^name: central$/ {active=1} /^```$/ {active=0} active' "$readme" > "$roundtrip/pull.yaml"
+    cmp <(yq -o=json '.' examples/pull-backup/config.yaml) <(yq -o=json '.' "$roundtrip/pull.yaml")
 done
 
 # Match every YAML reference (including templates) to the shipped Discovery IDs.

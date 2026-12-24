@@ -48,3 +48,12 @@ setup() {
         .mqtt.homeassistant={enabled:true,discovery_prefix:"x/+"}' <<< "$input" |
         jq -cs --arg tz UTC -f "$lib/config.jq" | jq -e '.mqtt.monitoring.enabled and .mqtt.homeassistant.enabled==false'
 }
+
+@test "pull monitoring retains the job topic and identifies the connection without SSH details" {
+    jq -e -L "$lib" 'include "monitor";
+        .[0].jobs[0] += {direction:"pull",source_connection:"vps"} |
+        snapshot("2026-03-01T02:00:00Z";1;"1") |
+        [states("backup") | select(.topic=="backup/jobs/docs/state") | .value] |
+        length==1 and .[0].direction=="pull" and .[0].source_connection=="vps" and
+        .[0].next_execution=="2026-03-02T01:00:00Z"' <<< "$input"
+}

@@ -597,6 +597,7 @@ field() {
                 if valid_timezone "$system_zone"; then option 4 "System ($system_zone)"; else system_zone=; fi
             else ui_info "The container timezone may differ from the host."; fi ;;
         command) note=' (:m for multiline input)' ;;
+        location) note=' (1 source, 2 destination, :u local runtime)' ;;
     esac
     if [[ $old != null && $kind != command && $kind != marker ]]; then
         printf '%s Current %s%s\n' "$dim" "$old" "$reset"
@@ -646,12 +647,18 @@ field() {
                     env) [[ $answer =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { ui_error "Enter an environment variable name."; continue; } ;;
                     host) [[ $answer =~ ^[A-Za-z0-9_:][A-Za-z0-9_.:-]*$ ]] || { ui_error "Invalid broker host."; continue; } ;;
                     topic) [[ $answer != *[+#]* && $answer != */ ]] || { ui_error "No wildcards or trailing slash."; continue; } ;;
-                    directory|path|mount|secret)
+                    location)
+                        case $answer in
+                            1|source) answer=source ;;
+                            2|destination) answer=destination ;;
+                            *) invalid; continue ;;
+                        esac ;;
+                    directory|path|mount|secret|source_directory)
                         if [[ $answer != /* || /$answer/ == */./* || /$answer/ == */../* ||
                             ( $kind != mount && -z ${answer//\//} ) ]]; then
                             ui_error "Use an absolute path without . or .. segments. Data paths cannot be /."; continue
                         fi
-                        [[ $kind == secret ]] || path_hint "$answer" "$kind" ;;
+                        [[ $kind == secret || $kind == source_directory ]] || path_hint "$answer" "$kind" ;;
                     remote|remote_path)
                         if [[ $(at "${key%.destination}.connection") != null ]]; then
                             [[ $answer == /* ]] || { ui_error 'Use an absolute remote path.'; continue; }
@@ -898,7 +905,7 @@ mount_control='required_mount|Mount and sentinel|protection'
 archive_editor() {
     ui_info 'The mirror tracks current files. Compressed archives preserve earlier versions.'
     ui_info 'With SSH copies, enable archiving and specify a directory to keep local archives too.'
-    ui_info 'Without SSH the default is <destination>.archives/<job-name>. Zero keeps all completed archives.'
+    ui_info 'Without SSH copies the default is <destination>.archives/<job-name>. Zero keeps all completed archives.'
     form 'Archive settings' "$1.archive" 'enabled|Create archives|bool' 'directory|Directory|directory' \
         'format|Archive format|format' "$force_control" "$retention_control" "$reserve_control" "$mount_control" || return 1
     if [[ $(value "$1.archive.enabled") == false ]] &&
@@ -958,7 +965,8 @@ short_item() {
     else
         form 'Hook details' "$key" 'command|Command text|command!' \
             'timeout_seconds|Timeout in seconds|number:1:86400|Default 300 seconds.' \
-            'continue_on_error|Continue after an error|bool|Default false. A failed post-command still fails the job.' || return 1
+            'continue_on_error|Continue after an error|bool|Default false. A failed post-command still fails the job.' \
+            'run_on|Execution location|location|Omit for local execution. Pull source and push destination run over SSH.' || return 1
     fi
     if [[ $compact == yes && $(at "$key" | jq length) == 1 ]]; then put "$key" "$(at "$key.$member")"; fi
 }
@@ -988,15 +996,20 @@ ssh_select() {
         option "$((++count))" "$name ($label)"
     done < <(jq -r '.ssh_connections//{} | to_entries[] |
         [.key, "\(.value.username)@\(.value.host):\(.value.port//22)"] | @tsv' <<< "$draft")
-    if [[ $mode == copy ]]; then
+    if [[ $mode == copy || $mode == source ]]; then
         option "$((count+1))" 'Create new SSH connection'
-        ui_info 'For legacy SSH, enter user@host:/absolute/path directly.'
+        if [[ $mode == source ]]; then
+            option "$((count+2))" 'Define new SSH connection offline (set up keys later)'
+        else
+            ui_info 'For legacy SSH, enter user@host:/absolute/path directly.'
+        fi
     elif (( !count )); then ui_info 'No SSH connections configured.'; return 1; fi
     option 0 Back
     prompt 'Select >'
     case $answer in 0|:b|:c) return 1 ;; esac
     if number_ok "$answer" 1 "$count"; then selected_ssh=${names[10#$answer-1]}
-    elif [[ $mode == copy && $answer == "$((count+1))" ]]; then ssh_add
+    elif [[ $mode != existing && $answer == "$((count+1))" ]]; then ssh_add
+    elif [[ $mode == source && $answer == "$((count+2))" ]]; then ssh_add offline
     elif [[ $mode == copy && $answer == *@*:/* ]]; then selected_ssh=
     else invalid; return 1; fi
 }
@@ -1077,11 +1090,14 @@ ssh_trust_host() {
 }
 
 ssh_probe() {
-    local name=$1 server=$2 path=${3:-} connect=${4:-10} diagnostic rc
+    local name=$1 server=$2 path=${3:-} connect=${4:-10} role=${5:-destination} diagnostic rc
     ssh_storage || return 1
     managed_ssh "$name" "$server" "$connect" || { ui_error "$SSH_ERROR"; return 1; }
     local -a cmd=(timeout -k 5 "$((connect+10))" ssh "${SSH_FLAGS[@]}" -- "$SSH_HOST")
-    if [[ -n $path ]]; then
+    if [[ $role == source ]]; then
+        diagnostic=$("${cmd[@]}" "$SSH_SOURCE_CHECK" <<< "$path" 2>&1)
+        rc=$?
+    elif [[ -n $path ]]; then
         diagnostic=$("${cmd[@]}" bash -s -- check "$path" < "$LIB/remote.sh" 2>&1)
         rc=$?
     else
@@ -1093,9 +1109,10 @@ ssh_probe() {
         ui_error "$SSH_ERROR"
         return 1
     fi
-    if [[ -n $path ]]; then ui_success 'Remote destination is accessible and writable.'
+    if [[ $role == source ]]; then ui_success "Remote source is readable and rsync is available: $path"; return 0
+    elif [[ -n $path ]]; then ui_success 'Remote destination is accessible and writable.'
     else ui_success 'Passwordless SSH authentication verified.'; fi
-    ui_warning 'SSH backups require rsync, Bash and GNU coreutils on the remote server.'
+    ui_warning 'SSH backups require rsync on the remote server. SSH copies also require Bash and GNU coreutils.'
 }
 
 ssh_install_key() (
@@ -1111,7 +1128,7 @@ ssh_install_key() (
 )
 
 ssh_add() {
-    local name host port user server tool
+    local name host port user server
     prompt 'Connection name >'
     case $answer in :c|:b) return 1 ;; esac
     name=$answer
@@ -1136,6 +1153,20 @@ ssh_add() {
     server=$(jq -cn --arg n "$name" --arg h "$host" --arg u "$user" --argjson p "$port" \
         '{($n):{host:$h,username:$u,port:$p}}' | inspect ssh_connections 2>/dev/null | jq -ce '.[]') ||
         { ui_error 'Invalid SSH host or username.'; return 1; }
+    if [[ ${1:-} == offline ]]; then
+        ui_warning 'Offline definition only. Use SSH Connections > 5 to install and verify keys before running.'
+    else
+        ssh_setup "$name" "$server" || return 1
+    fi
+    change --arg n "$name" --argjson server "$server" '.ssh_connections[$n]=$server'
+    selected_ssh=$name
+    ui_success 'SSH connection added to the draft. Choose Save configuration to keep it.'
+}
+
+ssh_setup() {
+    local name=$1 server=$2 host port tool
+    host=$(jq -r '.host' <<< "$server")
+    port=$(jq -r '.port // 22' <<< "$server")
     for tool in ssh ssh-keygen ssh-keyscan ssh-copy-id timeout; do
         command -v "$tool" >/dev/null || { ui_error "Missing required tool $tool."; return 1; }
     done
@@ -1148,7 +1179,7 @@ ssh_add() {
     mkdir -p -- "$work/.ssh" || return 1
     ui_section 'SSH Authentication Setup'
     ui_warning 'The remote server must have rsync installed for SSH backups to work.'
-    ui_info 'Also required on the remote server are Bash and GNU coreutils.'
+    ui_info 'SSH copies also require Bash and GNU coreutils on the remote server.'
     ui_info "You may need the remote user's password once to install the public key."
     ui_info 'BackupEverything does not read, store, or log your password.'
     ui_info 'The standard SSH client handles the prompt directly. The container does not store your password.'
@@ -1160,15 +1191,13 @@ ssh_add() {
         return 1
     fi
     ui_success 'Public key installed.'
-    ssh_probe "$name" "$server" || return 1
-    change --arg n "$name" --argjson server "$server" '.ssh_connections[$n]=$server'
-    selected_ssh=$name
-    ui_success 'SSH connection added to the draft. Choose Save configuration to keep it.'
+    ssh_probe "$name" "$server"
 }
 
 ssh_remove() {
     ssh_select || return 1
-    if jq -e --arg n "$selected_ssh" 'any((.defaults,.jobs[]) | .copies[]?; .connection==$n)' <<< "$draft" >/dev/null; then
+    if jq -e --arg n "$selected_ssh" 'any(.jobs[]; .source_connection==$n) or
+        any((.defaults,.jobs[]) | .copies[]?; .connection==$n)' <<< "$draft" >/dev/null; then
         ui_error 'Connection is in use. Remove references in jobs and defaults first.'; return 1
     fi
     ssh_storage || return 1
@@ -1199,6 +1228,7 @@ ssh_menu() {
         ui_section 'SSH Connections'
         option 1 'List SSH connections'; option 2 'Add SSH connection'
         option 3 'Test SSH connection'; option 4 'Remove SSH connection'
+        option 5 'Set up keys for an existing connection'; option 6 'Define SSH connection offline'
         option 0 Back
         prompt 'Select >'
         case $answer in
@@ -1206,6 +1236,8 @@ ssh_menu() {
             2) ssh_add ;;
             3) ssh_select && ssh_probe "$selected_ssh" "$(jq -c --arg n "$selected_ssh" '.ssh_connections[$n]' <<< "$draft")" ;;
             4) ssh_remove ;;
+            5) ssh_select && ssh_setup "$selected_ssh" "$(jq -c --arg n "$selected_ssh" '.ssh_connections[$n]' <<< "$draft")" ;;
+            6) ssh_add offline ;;
             0|:b|:c) return 0 ;;
             *) invalid ;;
         esac
@@ -1225,11 +1257,13 @@ choose_copy_connection() {
     fi
 }
 copy_item() {
-    local key=$1 kind copy connection server
+    local key=$1 kind=${2:-} copy connection server
     local -a controls=()
     if [[ $(at "$key") == null ]]; then
-        prompt 'Copy type (1 local filesystem, 2 remote SSH) >'
-        case $answer in 1) kind=directory ;; 2) kind=remote ;; :b|:c) return 1 ;; *) invalid; return 1 ;; esac
+        if [[ -z $kind ]]; then
+            prompt 'Copy type (1 local filesystem, 2 remote SSH) >'
+            case $answer in 1) kind=directory ;; 2) kind=remote ;; :b|:c) return 1 ;; *) invalid; return 1 ;; esac
+        fi
         field "$key.name" "Copy name" identifier yes || return 1
         if [[ $kind == remote ]]; then choose_copy_connection "$key" || return 1
         else field "$key.destination" "Copy destination" "$kind" yes || return 1; fi
@@ -1264,7 +1298,11 @@ list_item() {
     materialize "$list"
     materialized=$draft
     case $list in
-        *.sources) short_item "$key" path ;;
+        *.sources)
+            if [[ $(value "${list%.sources}.source_connection") ]]; then
+                if [[ $(at "$key") == '{'* ]]; then key+=.path; fi
+                field "$key" 'Remote source directory' source_directory yes
+            else short_item "$key" path; fi ;;
         *.exclude) field "$key" "Exclusion pattern" text yes ;;
         *.copies) copy_item "$key" ;;
         *_commands) short_item "$key" command ;;
@@ -1295,7 +1333,7 @@ list_editor() {
         *.exclude) ui_info 'Literal rsync patterns, for example .git/, *.tmp or /cache/***' ;;
         *.copies) ui_info 'Local copies require archiving. SSH copies can send a temporary tar.gz or plain files.' ;;
         *_commands)
-            ui_warning 'Commands run later inside the backup runtime. Use :m for multiline input.'
+            ui_warning 'Commands run locally unless you select an endpoint under Execution location. Use :m for multiline input.'
             ui_info 'Continuing a failed pre-command gives at best partial status. A failed post-command still fails the job and skips retention.' ;;
     esac
     while :; do
@@ -1305,7 +1343,7 @@ list_editor() {
         while IFS= read -r item; do
             option "$((++length))" "$item"
         done < <(at "$list" "$view" | jq -r --arg k "$list" '.[] |
-            if ($k|endswith("_commands")) then "<command hidden>"
+            if ($k|endswith("_commands")) then "<command hidden>  "+(if type=="object" then .run_on//"local" else "local" end)
             elif type=="string" then . elif has("path") then .path
             else .name+"  "+(if .connection then .connection+":" else "" end)+.destination end')
         option a 'Add'; option r 'Remove'; option m 'Move'
@@ -1348,9 +1386,14 @@ summary() {
     local job=$1 cron
     cron=$(value "$job.schedule")
     ui_info "$(schedule_text "$cron") ($cron) in $(value timezone)"
-    show_values "$job.name" "$job.destination" "$job.enabled" "$job.sync.delete" "$job.archive.enabled"
+    ui_info "Direction: $(value "$job.direction")   Local mirror: $(value "$job.destination")"
+    show_values "$job.name" "$job.enabled" "$job.sync.delete" "$job.archive.enabled" "$job.archive.retention_count"
     at "$job" "$view" | jq -r '
-        (.sources[]|"   Source             "+(if type=="string" then . else .path end)),
+        .source_connection as $id |
+        (.sources[]|(if $id then "   Remote source      "+$id+":" else "   Local source       " end)
+          +(if type=="string" then . else .path end)),
+        (("pre_commands","post_commands") as $k | .[$k][] |
+          "   "+$k+"  "+(if type=="object" then .run_on//"local" else "local" end)),
         (if .archive.enabled and .archive.directory then "   Archive            "+.archive.directory else empty end),
         (.copies[]|"   Copy               "+.name+"  "+(if .connection then .connection+":" else "" end)+.destination+
            (if .compress==false then " (rsync)" else " (tar.gz)" end))'
@@ -1368,6 +1411,68 @@ delete_job() {
     unset_field "$1"
     ui_success "Job removed from the draft."
 }
+choose_direction() {
+    local key=$1 mode=${2:-edit} selected_ssh count choice
+    ui_section 'Select backup direction'
+    option 1 'Local backup'
+    option 2 'Push - local mirror and SSH copy'
+    option 3 'Pull - remote directories to a local mirror'
+    option 0 'Cancel'
+    if [[ $mode == new ]]; then ui_info 'Or enter the first local source path directly.'; fi
+    prompt 'Direction >'
+    choice=$answer
+    case $choice in
+        :b) return 2 ;;
+        :c|0) return 1 ;;
+        /*)
+            if [[ $mode != new || /$answer/ == */./* || /$answer/ == */../* ||
+                -z ${answer//\//} || $answer == *[[:cntrl:]]* ]]; then
+                ui_error 'Use an absolute data path without dot segments.'; return 1
+            fi
+            path_hint "$answer" path
+            put_string "$key.sources.0" "$answer"
+            return 0 ;;
+        1|3)
+            if at "$key.copies" "$view" | jq -e 'any(.[]; .connection or (.destination|startswith("/")|not))' >/dev/null; then
+                confirm 'Exclude SSH copies from this job? Local copies and other jobs will be kept.' || return 1
+                materialize "$key.copies"
+                change --arg key "$key.copies" "$path_filter"'setpath($p;
+                    getpath($p) | map(select(.connection==null and (.destination|startswith("/")))))'
+            fi
+            if [[ $choice == 3 ]]; then
+                ssh_select source || return 1
+                put_string "$key.source_connection" "$selected_ssh"
+                ui_info 'All source directories are remote. Use 18 in job settings to test access.'
+                return 0
+            fi ;;
+        2)
+            if [[ $(value "$key.direction") != push ]]; then
+                materialize "$key.copies"
+                count=$(at "$key.copies" | jq length)
+                copy_item "$key.copies.$count" remote || return 1
+            fi ;;
+        *) invalid; return 1 ;;
+    esac
+    if [[ $(value "$key.source_connection") ]]; then
+        ui_warning 'Sources now refer to local paths. Review paths and command locations before saving.'
+        unset_field "$key.source_connection"
+        unset_field "$key.connect_timeout_seconds"
+        unset_field "$key.transfer_timeout_seconds"
+    fi
+    return 0
+}
+
+test_pull_sources() {
+    local key=$1 name server connect path
+    name=$(value "$key.source_connection")
+    [[ -n $name ]] || { ui_error 'Choose a pull source first.'; return 1; }
+    server=$(jq -c --arg n "$name" '.ssh_connections[$n]' <<< "$draft")
+    connect=$(value "$key.connect_timeout_seconds")
+    while IFS= read -r path; do
+        ssh_probe "$name" "$server" "$path" "${connect:-10}" source || return 1
+    done < <(at "$key.sources" | jq -r '.[] | if type=="string" then . else .path end')
+}
+
 job_editor() {
     local key=$1 mode=${2:-edit} name
     while :; do
@@ -1392,11 +1497,13 @@ job_editor() {
         option 12 'Pre-backup commands'; option 13 'Post-backup commands'; option 14 'Mirror mount protection'
         if [[ $key != defaults ]]; then
             option 15 'Allow mirror creation (force)'; option 16 'View effective job'
+            option 17 'Backup direction / SSH source'
+            if [[ $(value "$key.source_connection") ]]; then option 18 'Test SSH and remote source directories'; fi
             [[ $mode == edit ]] && option d 'Delete job'
         fi
         option 0 'Back'
         prompt "Select (:c cancels section) >"
-        if [[ $key == defaults && $answer =~ ^(1|3|4|5|15|16|d)$ ]]; then invalid; continue; fi
+        if [[ $key == defaults && $answer =~ ^(1|3|4|5|15|16|17|18|d)$ ]]; then invalid; continue; fi
         case $answer in
             1) ui_warning "Renaming affects selection, archive names and retention matching, MQTT topics and status history. No migration occurs."
                field "$key.name" "Job name" job yes ;;
@@ -1419,6 +1526,8 @@ job_editor() {
             15) ui_info "The backup may create this missing destination under a writable bind. No directory is created here."
                 field "$key.force" "Allow creation" bool ;;
             16) if validate_draft; then at "$key" "$effective" | redacted; fi ;;
+            17) transaction choose_direction "$key" ;;
+            18) test_pull_sources "$key" ;;
             d) if [[ $mode == edit ]] && delete_job "$key"; then return 0; fi ;;
             0|:b) return 0 ;; :c) return 1 ;; *) invalid ;;
         esac
@@ -1426,10 +1535,19 @@ job_editor() {
 }
 
 wizard_sources() {
-    local key=$1 n
+    local key=$1 n remote
     n=$(at "$key" | jq 'length')
     if (( n == 0 )); then
-        field "$key.0" "First source file or directory" path yes || return $?
+        choose_direction "${key%.sources}" new || return $?
+        n=$(at "$key" | jq 'length')
+    fi
+    remote=$(value "${key%.sources}.source_connection")
+    if (( n == 0 )); then
+        if [[ -n $remote ]]; then
+            field "$key.0" "Remote source directory on $remote" source_directory yes || return $?
+        else
+            field "$key.0" "First local source file or directory" path yes || return $?
+        fi
         n=1
     fi
     while :; do
@@ -1442,7 +1560,7 @@ wizard_sources() {
                 if [[ /$answer/ == */./* || /$answer/ == */../* || -z ${answer//\//} || $answer == *[[:cntrl:]]* ]]; then
                     ui_error "Use an absolute data path without dot segments."; continue
                 fi
-                path_hint "$answer" path
+                [[ -n $remote ]] || path_hint "$answer" path
                 put_string "$key.$n" "$answer"; ((++n)); ui_success "Source added to draft." ;;
             *) ui_error "Enter an absolute path." ;;
         esac
@@ -1465,10 +1583,10 @@ wizard() {
             2) schedule_editor "$key.schedule" ;;
             3) wizard_sources "$key.sources" ;;
             4) ui_info "Use an independent mirror. Advanced option 15 allows creation at run time."
-               field "$key.destination" "Mirror destination" directory yes ;;
+               field "$key.destination" "Local mirror destination" directory yes ;;
             5)
                 summary "$key"
-                ui_info "Omitted settings inherit defaults. Use a for advanced options."
+                ui_info "Omitted settings inherit defaults. Use a for archives and retention (10), hooks (12/13) and direction (17)."
                 prompt "Add job to draft? (y / a advanced / :b back / n cancel) >"
                 case $answer in
                     :c|n|N) return 1 ;;

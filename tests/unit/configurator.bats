@@ -643,3 +643,41 @@ SH
     [ -s "$keys/id_ed25519" ]
     yq -e '.ssh_connections.offsite.host=="vault"' "$BACKUP_CONFIG"
 }
+
+@test "offline pull wizard saves a new connection, edits remote paths and protects referenced keys" {
+    ssh_editor_fixture
+    run "${edit[@]}" <<< $'6\na\nvps\n7\n02:00\n3\n2\nremote\nvault\n2222\nreader\n/srv/data files\n\n/store\na\n12\na\nprepare\n4\n1\n0\n0\n0\ny\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'Remote source'*'Local mirror'*'pull'* ]]
+    [ ! -e "$TEST_ROOT/scans" ]
+    run "${edit[@]}" <<< $'10\n4\n1\n0\n6\n2\n17\n3\n1\n4\n1\n/other files\n0\n0\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'in use'* ]]
+    yq -o=json "$BACKUP_CONFIG" | jq -e --slurpfile old <(yq -o=json "$TEST_ROOT/original") '
+        .jobs[0]==$old[0].jobs[0] and .defaults==$old[0].defaults and
+        .ssh_connections.remote=={host:"vault",port:2222,username:"reader"} and
+        .jobs[1]=={name:"vps",schedule:"0 2 * * *",source_connection:"remote",
+        sources:["/other files"],destination:"/store",pre_commands:[{command:"prepare",run_on:"source"}]}'
+    [ ! -e "$TEST_ROOT/checks" ]
+}
+
+@test "pull wizard can install a key inline and explicitly probe the source" {
+    ssh_editor_fixture
+    run "${edit[@]}" <<< $'6\na\nserver\n1\n3\n1\noffsite\nvault\n2222\nbackupuser\ny\ny\n/src\n\n/store\na\n18\n0\ny\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    [[ $output == *'Remote source is readable'* ]]
+    [ -s "$keys/id_ed25519" ]
+    yq -e '.jobs[1].source_connection=="offsite"' "$BACKUP_CONFIG"
+}
+
+@test "choosing pull can override inherited SSH copies for that job alone" {
+    cat >> "$BACKUP_CONFIG" <<'YAML'
+ssh_connections:
+  box: {host: box, username: backup}
+YAML
+    yq -i '.defaults.copies=[{"name":"push","connection":"box","destination":"/offsite"}]' "$BACKUP_CONFIG"
+    run "${edit[@]}" <<< $'6\na\nremote\n1\n3\ny\n1\n/data\n\n/store\ny\n0\n9\ny\n0'
+    [ "$status" -eq 0 ]
+    yq -o=json "$BACKUP_CONFIG" | jq -e '.jobs[1].source_connection=="box" and .jobs[1].copies==[] and
+        .jobs[0].copies==null and .defaults.copies[0].connection=="box"'
+}

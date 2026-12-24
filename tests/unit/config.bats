@@ -274,3 +274,56 @@ YAML
         [[ $output == *'overlaps protected application path'* ]]
     done
 }
+
+@test "mixed directions share SSH connections and separate remote paths from local storage" {
+    local config='{"ssh_connections":{"a":{"host":"::1","username":"reader","port":2222},"b":{"host":"nas","username":"backup"}},
+      "jobs":[
+        {"name":"local","schedule":"0 1 * * *","destination":"/local","sources":["/src"]},
+        {"name":"push","schedule":"0 2 * * *","destination":"/push","sources":["/src"],
+         "copies":[{"name":"send","connection":"b","destination":"/inbox"}],"post_commands":[{"run_on":"destination","command":"true"}]},
+        {"name":"one","schedule":"0 3 * * *","destination":"/one","sources":["/local/a b/"],"source_connection":"a"},
+        {"name":"two","schedule":"0 4 * * *","destination":"/two","sources":["/src"],"source_connection":"a"},
+        {"name":"three","schedule":"0 5 * * *","destination":"/three","sources":["/src"],"source_connection":"b"}
+      ]}'
+    jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$config" |
+        jq -e '([.jobs[].direction]==["local","push","pull","pull","pull"]) and
+           .jobs[2].sources[0].target=="local/a b" and .jobs[2].connect_timeout_seconds==10 and
+           .jobs[2].transfer_timeout_seconds==3600 and
+           all(.paths[]; .job!="one" or .write or .path=="reader@[::1]:/local/a b")'
+    run jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$(jq '.jobs[4].sources=["/inbox/db"]' <<< "$config")"
+    [ "$status" -ne 0 ]
+    [[ $output == *overlaps* ]]
+}
+
+@test "pull rejects unknown or contradictory endpoints, globs, invalid timeouts and hook locations" {
+    local config='{"ssh_connections":{"box":{"host":"box","username":"reader"}},
+        "jobs":[{"name":"docs","schedule":"0 * * * *","destination":"/mirror","sources":["/src"],"source_connection":"box"}]}'
+    local rule
+    for rule in '.source_connection="missing"' '.source_connection=null' '.direction="other"'         '.sources=["user@host:/path"]' '.sources=["/"]' '.sources=["/a/../b"]' '.sources=["/data*"]'         '.sources=[{"path":"/usb","required_mount":"/usb"}]' '.destination="user@host:/mirror"'         '.copies=[{"name":"remote","connection":"box","destination":"/store"}]'         '.copies=[{"name":"remote","destination":"backup@elsewhere:/store"}]'         '.pre_commands=[{"command":"true","run_on":"server"}]' '.post_commands=[{"command":"true","run_on":false}]'         '.connect_timeout_seconds=0' '.transfer_timeout_seconds=86401' 'del(.source_connection)|.connect_timeout_seconds=5'; do
+        run jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$(jq ".jobs[0] |= ($rule)" <<< "$config")"
+        [ "$status" -ne 0 ]
+        [[ $output == *'jobs[docs]'* ]]
+    done
+    run jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$(jq '.defaults.copies=[{name:"copy",destination:"u@h:/store"}]' <<< "$config")"
+    [ "$status" -ne 0 ]
+    [[ $output == *remote* ]]
+}
+
+@test "a different SSH username cannot hide a push path that would prune a pull source" {
+    local config='{"ssh_connections":{"box":{"host":"box","username":"reader"}},
+        "jobs":[{"name":"docs","schedule":"0 * * * *","destination":"/mirror","sources":["/store/docs"],"source_connection":"box"},
+          {"name":"offsite","schedule":"0 1 * * *","destination":"/local","sources":["/src"],
+           "copies":[{"name":"copy","destination":"writer@box:/store"}]}]}'
+    run jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$config"
+    [ "$status" -ne 0 ]
+    [[ $output == *overlaps* ]]
+}
+
+@test "explicit push destination commands reject ambiguous remote hosts after merging defaults" {
+    local config='{"defaults":{"post_commands":[{"run_on":"destination","command":"true"}]},
+        "jobs":[{"name":"docs","schedule":"0 * * * *","destination":"/mirror","sources":["/src"],
+         "copies":[{"name":"one","destination":"backup@one:/docs"},{"name":"two","destination":"backup@two:/docs"}]}]}'
+    run jq -ces --arg tz UTC -f "$APP/lib/config.jq" <<< "$config"
+    [ "$status" -ne 0 ]
+    [[ $output == *'destination commands'* ]]
+}

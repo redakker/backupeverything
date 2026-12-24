@@ -14,6 +14,7 @@ A backupeverything Linuxon fut, és rsync-kel tükrözi a fájlokat és könyvt�
 - [Mentési feladatok és ütemezés](#mentési-feladatok-és-ütemezés)
 - [Gyakorlati példák](#gyakorlati-példák)
 - [Adatbázis-mentés és konzisztencia](#adatbázis-mentés-és-konzisztencia)
+- [Központi mentés pull módban](#központi-mentés-pull-módban)
 - [SSH-kapcsolatok](#ssh-kapcsolatok)
 - [Archívumok, másolatok és megőrzés](#archívumok-másolatok-és-megőrzés)
 - [Konfigurációs referencia](#konfigurációs-referencia)
@@ -133,9 +134,10 @@ Unique job name > documents
 Schedule type > 7
 Time (HH:MM) > 03:00
 [SUCCESS] Schedule configured in draft. Daily at 03:00 (0 3 * * *)
-First source file or directory > /srv/documents
+Direction > 1
+First local source file or directory > /srv/documents
 Another source path, e to edit, Enter to finish >
-Mirror destination > /mnt/backup/documents
+Local mirror destination > /mnt/backup/documents
 Add job to draft? (y / a advanced / :b back / n cancel) > y
 [SUCCESS] Job 'documents' added to the draft.
 ```
@@ -145,7 +147,7 @@ Add job to draft? (y / a advanced / :b back / n cancel) > y
 - A feladatlistában a `c` gombbal készíthetsz másolatot egy feladatról. Az új feladat letiltva indul, de már így is külön tükörkönyvtár kell neki. Nézd át az örökölt archívum- és másolati célokat is, mert az írható útvonalak nem fedhetik egymást. Az `m` gombbal módosíthatod a sorrendet.
 - Enterrel megtarthatod az aktuális értéket. A `0` elfogadja a menüben végzett módosításokat és visszalép. A `:b` visszalép, a `:c` elveti az adott menüben vagy a varázslóban végzett módosításokat. A `:u` törli az opcionális beállítást, a `:i` visszaállítja az öröklést. Ha magát a `:c` szöveget szeretnéd beírni, duplázd meg az első kettőspontot (`::c`). Listában sorszámmal szerkeszthetsz egy elemet, az `a` újat vesz fel, az `m` áthelyez, az `r` eltávolít. Ahol lehet üres a lista, az `x` kifejezetten üres listát állít be.
 - Az **5**-ös menüpontban a közös alapértékeket módosíthatod. A beágyazott beállításokat mezőnként írhatod felül. Ha egy feladatnál szerkesztesz egy örökölt listát, a teljes lista helyére saját lista kerül. Az `exclude: []` például minden kizárást megszüntet ennél a feladatnál, a `:i` újra érvénybe lépteti az örökölt mintákat. Az alapértékek módosítása után nézd meg, melyik érték honnan származik és mi érvényesül a feladatnál.
-- Többsoros parancshoz írj `:m`-et, a végén pedig külön sorba `:end`-et. A `::end` szövegből `:end` lesz. Ha a parancs végén is kell sortörés, hagyj egy üres sort a lezárás előtt. A parancsot a szerkesztő változtatás nélkül tárolja. Később a mentést végző szolgáltatás jogosultságaival fut majd. Az MQTT-hitelesítést külön készítsd elő. Csak a változók nevét vagy a fájlok útvonalát add meg. A szerkesztő nem olvassa ki a hivatkozott titkokat, nem futtat parancsokat a konfigurációból, és nem kapcsolódik a brokerhez. SSH-n csak a kapcsolat beállításakor, tesztelésekor és a távoli cél ellenőrzésekor lép be.
+- Többsoros parancshoz írj `:m`-et, a végén pedig külön sorba `:end`-et. A `::end` szövegből `:end` lesz. Ha a parancs végén is kell sortörés, hagyj egy üres sort a lezárás előtt. A parancsot a szerkesztő változtatás nélkül tárolja. A helyi parancs a szolgáltatás, a távoli az SSH-felhasználó jogosultságaival fut. Az MQTT-hitelesítést külön készítsd elő. Csak a változók nevét vagy a fájlok útvonalát add meg. A szerkesztő nem olvassa ki a hivatkozott titkokat, nem futtat parancsokat a konfigurációból, és nem kapcsolódik a brokerhez. SSH-n csak a kapcsolat beállításakor, tesztelésekor, a forrás külön kért ellenőrzésekor és a távoli cél vizsgálatakor lép be.
 - A főmenü **7**-es pontja a mentőprogram sémája és útvonalszabályai alapján ellenőrzi a szerkesztett konfigurációt, az időzónát is megvizsgálja, az ütemezést pedig a Supercronic ellenőrzi. A **8**-as pontban áttekintheted a változásokat, a tényleges beállításokat és a feladatokat. A nyers YAML-ban a parancsok is látszanak, ezért a megjelenítéshez külön megerősítés kell. A **9**-es pont mentés előtt újra ellenőriz és jóváhagyást kér. A **0**-val kiléphetsz. Ha van még el nem mentett módosításod, mentheted, elvetheted vagy folytathatod a szerkesztést. A YAML-t továbbra is módosíthatod kézzel.
 
 ### Mentés és a változások érvényesítése
@@ -401,7 +403,7 @@ volumes:
 2. A program először megszerzi az adott feladat lockját, majd alapértelmezés szerint a globális lockra vár. Megnyitja a futás logját, rögzíti a `running` állapotot, ellenőrzi az elsődleges célt, és lefuttatja a beállított előparancsokat.
 3. Szinkronizálás előtt újra ellenőrzi a célt, és végignézi az összes forrást. Minden forrás a saját alkönyvtárába vagy fájljába kerül a tükörben. Alapértelmezés szerint a forrásból már eltűnt fájlok a tükörben maradnak.
 4. Ha archívumra van szükség, a program a feladathoz tartozó tükrözött fájlokat és könyvtárakat tömöríti, majd ellenőrzi az archívumot. Ezután egymástól függetlenül elkészíti a beállított másolatokat. SSH-n közvetlenül rsync-kel is átmásolhatod az adatokat.
-5. Az utóparancsok akkor indulnak, ha az elsődleges szinkronizálás és az esetleges elsődleges archiválás sikerült. Ha az utóparancsok sikeresek, a program minden olyan célon érvényesíti a megőrzési szabályt, amelyre ellenőrzött archívum került. Végül rögzíti a futás állapotát. Részleges vagy sikertelen futásnál az utolsó siker időpontja nem változik.
+5. Az utóparancsok akkor indulnak, ha az elsődleges szinkronizálás és az esetleges elsődleges archiválás sikerült. Ha az utóparancsok sikeresek, a program minden olyan célon érvényesíti a megőrzési szabályt, amelyre ellenőrzött archívum került. Pull mentésnél ehhez az összes korábbi lépésnek is hibátlanul kell lefutnia. Végül rögzíti a futás állapotát. Részleges vagy sikertelen futásnál az utolsó siker időpontja nem változik.
 
 Az rsync a normál fájlok mérete és módosítási ideje alapján dönti el, hogy melyiket kell újramásolni. Másoláskor megőrzi a jogosultságokat és a módosítási időt, a tulajdonosokat pedig numerikus azonosítóval kezeli. A forráskönyvtárban talált szimbolikus linket linkként másolja át. Az eszközfájlokat, a socketeket és a többi speciális fájlt kihagyja. A tulajdonos megtartása a futtató felhasználó jogosultságaitól és a cél fájlrendszerétől függ.
 
@@ -429,7 +431,7 @@ Mindkét elrendezés megtartja a forráskönyvtár nevét, akkor is, ha a megado
 
 Az `exclude` alá rsync-mintákat írhatsz, amelyek minden könyvtárként megadott forráson belül külön érvényesek. A `".git/"` bárhol illeszkedik, a `"/cache/***"` a forrás gyökerében lévő teljes `cache` alkönyvtárat jelöli, a `"*.tmp"` pedig az ideiglenes fájlnevekre illeszkedik. A fájlként külön felsorolt forrás minden esetben bekerül a mentésbe. Alapértelmezés szerint a program a tükörben már ott lévő kizárt fájlokat sem törli. Az archívum a tükör kijelölt útvonalaiból készül, ezért az ezeken az útvonalakon maradt régi vagy kizárt fájlok is bekerülhetnek.
 
-A `sync.delete: false` megtartja a tükörben azokat a fájlokat, amelyeket a forrásból időközben töröltél. A `sync.delete: true` ezeket a tükörben is törli, az adott forráshoz tartozó alkönyvtárra korlátozva a műveletet. Mielőtt egy meglévő tükrön bekapcsolod a törlést, dry-runban nézd meg a `*deleting` sorokat.
+A `sync.delete: false` megtartja a tükörben azokat a fájlokat, amelyeket a forrásból időközben töröltél. A `sync.delete: true` ezeket a tükörben is törli, az adott forráshoz tartozó alkönyvtárra korlátozva a műveletet. Helyi forrásnál a törlés bekapcsolása előtt dry-runban nézd meg a `*deleting` sorokat.
 
 Ha egy kötelező forrás hiányzik, a feladat még a szinkronizálás előtt leáll. Az átvitel csak az rsync 0-s kilépési kódjával számít sikeresnek. A 23-as kód részleges átvitelt jelent, a 24-es pedig azt, hogy egy forrásfájl futás közben eltűnt. Működő rendszeren ez előfordulhat, mert a fájlrendszer mentés közben is változhat. Ha később hiba történik, a már végrehajtott fájlfrissítések és törlések megmaradhatnak.
 
@@ -442,7 +444,7 @@ A Compose a `BACKUP_HOST_ROOT` változóval kiválasztott hostkönyvtárat a kon
 | `/srv/photos` | `/srv/photos` | `/mnt/srv/photos` |
 | `/backup/photos` | `/backup/photos` | `/mnt/backup/photos` |
 
-Ugyanez érvényes a beállított logkönyvtárakra, a helyi másolatokra, az archívumok könyvtáraira, a mountok ellenőrzésére és a hitelesítő adatokat tartalmazó fájlokra. Az SSH-célok útvonala a távoli gépen értendő.
+Ugyanez érvényes a beállított logkönyvtárakra, a helyi másolatokra, az archívumok könyvtáraira, a mountok ellenőrzésére és a hitelesítő adatokat tartalmazó fájlokra. Az SSH-n elért források és célok útvonalai mindig a távoli gépen értendők.
 
 A mount gyökérkönyvtárának már léteznie kell. A konténer a mounton belül mindenhová írhat, ahová van jogosultsága. Ezt szűkítheted egy kisebb gyökérkönyvtárral, vagy külön bind mountokkal a read-only forrásokhoz és az írható célokhoz. Az utóbbira a projekt példái között találsz mintát. A konténeroldali célútvonalat a `/host` előtagból és a YAML-ban használt útvonalból állítsd össze, és add meg a `bind.create_host_path: false` beállítást. Indítás előtt készítsd elő a mountok gyökérkönyvtárait. A `force: true` beállítású feladat egy már létező, írható bind mounton belül létrehozhatja a saját célkönyvtárát. [Docker bind mountok](https://docs.docker.com/engine/storage/bind-mounts/)
 
@@ -494,6 +496,7 @@ Minden példához tartozik egy teljes Compose-fájl, mentési konfiguráció, mi
 | [Kizárások és törlés](examples/exclusions/README.md) | A forrás gyökerére írt minták és a tervezett törlések listázása dry-runban |
 | [Tömörített archívumok](examples/archives/README.md) | Napi tar.gz-archívum, az öt legutóbbi példány megtartásával |
 | [Külső meghajtó](examples/external-drive/README.md) | A csatolási pont és a jelzőfájl ellenőrzése, célonként külön megőrzési szabállyal |
+| [Központi mentés pull módban](examples/pull-backup/README.md) | Három feladat, két szerver, helyi archívumok és PostgreSQL-export a forrásgépen |
 | [Mentés távoli gépre SSH-n](examples/remote-backup/README.md) | SSH-kulcs beállítása, ideiglenes tar.gz fájl feltöltése, távoli archívumok megőrzése és közvetlen másolás rsync-kel |
 | [Adatbázisok](examples/databases/README.md) | MariaDB, MySQL, PostgreSQL és SQLite exportálása |
 | [MQTT](examples/mqtt/README.md) | Opcionális hitelesítés az MQTT brokernél, állapotjelentések |
@@ -502,7 +505,7 @@ Minden példához tartozik egy teljes Compose-fájl, mentési konfiguráció, mi
 
 ## Adatbázis-mentés és konzisztencia
 
-Az elő- és utóparancsokat a program sorban futtatja a `bash -c` segítségével, a mentési folyamat környezetében. A `docker exec` paranccsal például az alkalmazáskonténerben már telepített adatbázisklienst is használhatod. Az exportot először ideiglenes fájlba írd a végleges dump könyvtárán belül. A fájlt csak akkor nevezd át a végleges névre, ha az export sikerült. A könyvtárat az exportáló konténerbe írhatóan, a mentést végző konténerbe read-only módban mountold. Így a mentés újra ellenőrizheti, majd átmásolhatja a kész dumpot. Ha az adat egy másik konténer belső útvonalán vagy egy Docker által kezelt volume-on van, külön tedd elérhetővé a mentést futtató konténernek.
+A helyi elő- és utóparancsokat a program sorban futtatja a `bash -c` segítségével, a mentési folyamat környezetében. A `docker exec` paranccsal például az alkalmazáskonténerben már telepített adatbázisklienst is használhatod. Az exportot először ideiglenes fájlba írd a végleges dump könyvtárán belül. A fájlt csak akkor nevezd át a végleges névre, ha az export sikerült. A könyvtárat az exportáló konténerbe írhatóan, a mentést végző konténerbe read-only módban mountold. Így a mentés újra ellenőrizheti, majd átmásolhatja a kész dumpot. Ha az adat egy másik konténer belső útvonalán vagy egy Docker által kezelt volume-on van, külön tedd elérhetővé a mentést futtató konténernek.
 
 A kapcsolódási adatokat tartsd privát klienskonfigurációban, `.pgpass` fájlban vagy titoktárolóban, illetve használd a már beállított helyi hitelesítést. Az exportálás módját úgy válaszd meg, hogy az adatok konzisztensen kerüljenek a mentésbe.
 
@@ -512,9 +515,101 @@ A kapcsolódási adatokat tartsd privát klienskonfigurációban, `.pgpass` fáj
 
 Ha egy előparancs hibát ad, alapértelmezés szerint leáll a feladat. A `continue_on_error: true` beállítással a program rögzíti a hibát, lefuttatja a következő parancsokat, és a mentés legfeljebb részleges eredményt kaphat. Egy hibás utóparancs sikertelenné teszi a futást, és az archívumok takarítása kimarad. Az utóparancsnál megadott `continue_on_error` csak azt teszi lehetővé, hogy a sorban utána következő utóparancsok lefussanak.
 
-Az időkorlát alapból parancsonként 300 másodperc. A szabványos bemenet üres, de átirányítással vagy heredocból adhatsz neki bemenetet. Megszakításkor a program jelzést küld a helyi parancsfolyamatoknak. A Dockeren vagy más távoli szolgáltatáson át indított parancs a helyi kliens kilépése után is futhat. Az exportot úgy készítsd el, hogy biztonságosan meg lehessen ismételni.
+Az időkorlát alapból parancsonként 300 másodperc. A helyi parancsok szabványos bemenete üres, de átirányítással vagy heredocból adhatsz neki bemenetet. Megszakításkor a program jelzést küld a helyi parancsfolyamatoknak. A Dockeren vagy más távoli szolgáltatáson át indított parancs a helyi kliens kilépése után is futhat. Az exportot úgy készítsd el, hogy biztonságosan meg lehessen ismételni.
 
-A program a parancs szövegét kihagyja a logból, dry-runban pedig kitakarja. A parancs kimenete közvetlenül a futás és a konténer logjába kerül. Kerüld a hitelesítő adatok kiírását és a shell tracing bekapcsolását.
+A program a parancs szövegét kihagyja a logból, dry-runban pedig kitakarja. A helyi parancs kimenete közvetlenül a futás és a konténer logjába kerül. Kerüld a hitelesítő adatok kiírását és a shell tracing bekapcsolását.
+
+## Központi mentés pull módban
+
+A mentés irányát **feladatonként** választhatod meg. A program a forrásból és a célokból állapítja meg az irányt, ezért a YAML-ba ne írj külön `direction` mezőt. Egy konfigurációban mindhárom megoldást használhatod.
+
+| Mentés | Mikor érdemes használni? | `run_on: source` | `run_on: destination` |
+| --- | --- | --- | --- |
+| Helyi | A gép saját fájljait lemezre vagy felcsatolt hálózati megosztásra mented. | Helyben | Helyben |
+| Push | A helyi tükör mellett egy másik gépen is szeretnél másolatot. Az SSH-célt a `copies` listában add meg. | Helyben | Az SSH-célgépen |
+| Pull | Egy gépről több szerver adatait mented. A `source_connection` adja meg, honnan olvasson a program. A forrásgépeknek nem kell hozzáférést adnod a mentésekhez. | A forrásgépen SSH-n keresztül | Helyben |
+
+Ha csak a parancs szövegét adod meg, vagy kihagyod a `run_on` mezőt, a parancs **mindig helyben fut**, Docker esetén a mentést végző konténerben. Ha egy push feladat több SSH-célra is másol, a program nem tudja eldönteni, melyiken fusson az elő- vagy utóparancs. Ilyenkor bontsd külön feladatokra a mentést, vagy futtasd helyben a parancsot.
+
+A távoli parancsok a megadott sorrendben, egyenként, külön SSH-kapcsolaton futnak a `sh -s` segítségével. Mindegyikre a saját időkorlátja és az adott gép SSH-beállításai érvényesek. A program nem kér interaktív bevitelt, és nem naplózza a távoli parancs kimenetét. Ha lejár az időkorlát vagy megszakad a kapcsolat, a távoli folyamat még futhat.
+
+### Egy VPS és egy otthoni szerver mentése
+
+A [Compose-példához](examples/pull-backup/docker-compose.yaml) a megszokott image, a `data` könyvtár és az állapotot tároló volume kell. A mentéseket fogadó gépen előre hozd létre a `/srv/backupeverything/pulls` könyvtárat. A mentési adatokhoz elég ezt az egy könyvtárat mountolni. Sem a host teljes fájlrendszerét, sem a Docker socketet, sem a távoli forrásokat nem kell átadnod a konténernek. Indítás előtt igazítsd a [mintakonfigurációt](examples/pull-backup/config.yaml) a saját gépeidhez.
+
+```yaml
+name: central
+timezone: UTC
+ssh_connections:
+  vps: {host: vps.example.net, port: 2222, username: backup}
+  lab: {host: lab.example.net, username: backup}
+
+jobs:
+  - name: websites
+    schedule: "0 1 * * *"
+    source_connection: vps
+    sources: ["/srv/web sites"]
+    destination: /srv/backupeverything/pulls/web
+    force: true
+    exclude: ["cache/"]
+    archive: {enabled: true, force: true, retention_count: 7}
+
+  - name: postgres
+    schedule: "30 1 * * *"
+    source_connection: vps
+    sources: [/srv/exports/app]
+    destination: /srv/backupeverything/pulls/db
+    force: true
+    exclude: ["*.tmp"]
+    pre_commands:
+      - run_on: source
+        timeout_seconds: 900
+        command: |
+          set -eu
+          umask 077
+          cd /srv/exports/app
+          test ! -e app.dump
+          pg_dump -w -Fc app > app.tmp
+          mv app.tmp app.dump
+    archive: {enabled: true, force: true, retention_count: 14}
+    post_commands:
+      - run_on: source
+        command: rm -f /srv/exports/app/app.dump
+
+  - name: homelab
+    schedule: "0 */6 * * *"
+    source_connection: lab
+    sources: [/srv/photos, /srv/documents]
+    destination: /srv/backupeverything/pulls/lab
+    force: true
+    sync: {delete: false}
+```
+
+A VPS-hez mindkét feladat ugyanazt az SSH-kapcsolatot használja. A weboldalakról hét, az adatbázisról tizennégy ellenőrzött archívum marad meg. Az otthoni szerver fájljairól csak tükör készül. Ha helyi vagy push feladatot is felveszel, adj neki külön célkönyvtárat, a helyi forrásokat pedig read-only módban mountold.
+
+**PostgreSQL mentése.** A VPS-en készítsd elő a `/srv/exports/app` könyvtárat úgy, hogy csak a mentést végző SSH-felhasználó férjen hozzá és írni is tudjon bele. Legyen elérhető a `pg_dump`, és működjön az adatbázis-hitelesítés jelszókérés nélkül, például peer hitelesítéssel. Se a YAML-ba, se a parancsba ne írj jelszót.
+
+Az előparancs csak sikeres export után nevezi át az ideiglenes fájlt. Az utóparancs kizárólag az `app.dump` fájlt törli, és csak akkor, ha a helyi tükör és az ellenőrzött archívum már elkészült. Ha az átvitel vagy az archiválás meghiúsul, a következő export a `test ! -e app.dump` sornál megáll, így a korábbi dump megmarad. Mielőtt félretennéd a fájlt és újraindítanád a mentést, készíts róla külön másolatot, és ellenőrizd. Ha más folyamat gondoskodik az exportról, mindkét parancsot elhagyhatod.
+
+### A forrásgép előkészítése és ellenőrzése
+
+1. Minden forrásgépen hozz létre külön felhasználót, például `backup` néven. Állíts be neki POSIX-kompatibilis parancsértelmezőt. Telepítsd az rsync-et, és ellenőrizd, hogy a mentést végző gépről elérhető-e az SSH. A forrásgépre nem kell sem BackupEverything, sem Docker, és rootként sem kell belépned. Csoporttagsággal vagy ACL-lel adj olvasási jogot a szükséges fájlokra. Ellenőrizd, hogy a felhasználó tudja-e listázni és bejárni a könyvtárakat, és be tud-e lépni az összes szülőkönyvtárba. A nevében futtasd például a `command -v rsync && test -r "/srv/web sites" && test -x "/srv/web sites"` parancsot.
+2. Indítsd el a szerkesztőt a `docker compose run --rm configurator` paranccsal. A YAML-ban már szereplő kapcsolathoz a **10 SSH Connections → 5** menüpontban állíthatod be a kulcsot, a **3**-assal pedig kipróbálhatod a meglévőt. Új kapcsolathoz válaszd a **2**-est, és kövesd [a kulcs telepítésének lépéseit](#az-első-távoli-mentés-beállítása). A **6**-ossal offline is felvehetsz egy gépet. Ilyenkor az első mentés előtt pótold a kulcs beállítását. A hostkulcs ellenőrzését hagyd bekapcsolva.
+3. A **6 Manage backup jobs → a** menüpontban add meg a nevet és az ütemezést, majd válaszd a **3 Pull** lehetőséget. Válassz meglévő kapcsolatot, vagy vegyél fel újat. Add meg a távoli könyvtárakat és a helyi tükör útvonalát, majd nézd át az összesítést. Az **a** gombbal ugyanazokat a beállításokat éred el, mint egy meglévő feladat szerkesztésekor. A **17**-essel az irányt vagy a kapcsolatot módosíthatod, a **18**-assal ki is próbálhatod a belépést és a források olvasását. A **10**-es menüben állíthatod be az archiválást és a megőrzést. A **12/13** alatt a parancs **4**-es menüpontjában választhatod ki, hol fusson. Irányváltáskor nézd át az örökölt parancsokat is. Ments a főmenü **9**-es pontjával, majd hozd létre újra a szolgáltatást, hogy az új beállításokat használja.
+4. A `docker compose exec backup backup --validate` és a `docker compose exec backup backup --job websites --dry-run` akkor is működik, ha a VPS épp nem érhető el. A dry-run megmutatja a tervezett műveleteket és a megőrzési szabály alapján törlésre jelölt helyi archívumokat. SSH-kapcsolat nélkül az egyes fájlok változásait és törlését nem tudja előre jelezni. Indítsd el a mentést a `docker compose exec backup backup --job websites` paranccsal. A tükröt a `web/srv/web sites`, az archívumokat a `web.archives/websites` alatt keresd.
+
+### Átvitel és megőrzés
+
+- A `sources` listában ugyanazon a szerveren lévő könyvtárak abszolút útvonalát add meg. Szóköz és idézőjel is lehet bennük. A szimbolikus link, a `.` és a `..` útvonalelem, a gyökérkönyvtár, az rsync helyettesítő karakterei (`*`, `?`, `[`) és a fordított perjel nem használhatók. A `HOST_ROOT` és a mountellenőrzés csak a helyi útvonalakra vonatkozik. Ugyanazt a forrást és kapcsolatot több feladat is használhatja. Pull módban csak helyi archívummásolatot adhatsz meg. A `copies: []` kikapcsolja az örökölt másolatokat.
+- A program az előparancsok után minden forrást ellenőriz. Először a tükör gyökerében létrehozott privát `.pull.*` könyvtárba tölti le az adatokat rsync-kel. Csak az összes letöltés után frissíti a tükör érintett alkönyvtárait. A változatlan fájlokhoz hard linket használhat. Ha az rsync jelenti az átvitt fájlok méretét, a program a helyi frissítés előtt ellenőrzi, hogy a beállított tartalékon felül ennyi hely még szabad-e. Számolj az ideiglenes fájlok, a helyi frissítés és egy teljes archívum helyigényével. Ha a letöltés megszakad, a régi tükör érintetlen marad. A helyi frissítés fájlonként történik, így félbeszakadhat. A `sync.delete` alapból ki van kapcsolva, és pull módban csak a helyi tükör adott részére hat. A megőrzési szabály nem töröl a forrásgépről.
+- Az utóparancsok a tükör és az esetleges elsődleges archívum sikeres elkészülte után futnak. Akkor is lefutnak, ha egy előparancs hibája után engedélyezted a folytatást, vagy egy további másolat készítése meghiúsult. Kötelező előparancs, átvitel vagy elsődleges archiválás hibája esetén kimaradnak. Ha egy utóparancs hibát ad, a futás sikertelen, de az addigra ellenőrzött archívum megmaradhat. Sikertelen vagy részleges pull mentésnél a program kihagyja a régi archívumok törlését. Az utolsó siker időpontja csak teljes siker esetén változik. A feladat jelentésében és MQTT-állapotában a `direction` és a `source_connection` is megjelenik. A statisztika formátuma, a topicok és a Discovery-azonosítók változatlanok.
+
+### Hibaelhárítás és biztonság
+
+- Hibás útvonal vagy hozzáférési hiba esetén próbáld ki a szerkesztőben a belépést és a könyvtár elérését. Ellenőrizd a szülőkönyvtárak és a fájlok jogosultságait, illetve hogy nem interaktív belépéskor is elérhető-e az rsync a PATH-ban. Hitelesítési vagy hostkulcshibánál lásd [az SSH ellenőrzését](#a-kulcsok-védelme-a-kapcsolat-ellenőrzése-és-törlése).
+- Hibás parancsnál az SSH-felhasználó nevében ellenőrizd a kilépési kódot, a szükséges programokat és jogosultságokat. Helyhiánynál nézd meg a szabad helyet, az inode-okat és a kvótát. Kényszerített leállítás után még az újraindítás előtt vizsgáld át a megmaradt ideiglenes könyvtárakat.
+- Ha lejárt az időkorlát, megszakadt az átvitel vagy nem érhető el a gép, ellenőrizd a DNS-t, az útválasztást, a tűzfalat és a portot. Indítsd újra kézzel a feladatot, vagy várd meg a következő ütemezett futást. Ha beállítod a `scheduler.parallel_jobs: true` értéket, a külön indított feladatok közben is futhatnak.
+- Ha lehet, hálózati szinten is korlátozd az SSH-hozzáférést a mentést végző gépre. Csak a szükséges parancsokat engedélyezd, beleértve a belépés és a könyvtárak ellenőrzését, valamint az rsync küldőoldali futtatását. A távoli elő- és utóparancsokhoz további programok és jogosultságok kellhetnek. A forrásgépek felhasználói ne férjenek hozzá a privát kulcsokhoz, a konfigurációhoz és a mentésekhez. A beérkező fájlokat kezeld óvatosan. A pull önmagában nem teszi módosíthatatlanná a mentést, és nem véd minden zsarolóvírus ellen. Tarts meg a mentéstől függetlenül kezelt snapshotokat vagy offline másolatokat is, és próbáld ki a visszaállítást.
 
 ## SSH-kapcsolatok
 
@@ -584,13 +679,13 @@ A feladat először mindig a helyi tükröt frissíti. A fenti SSH-s másolathoz
 - **`compress: true` (alapértelmezés)** esetén a program ellenőrzött tar.gz fájlt tölt fel. A példában a szerveren a 14 legfrissebb archívum marad meg. A program a konténer `/tmp` könyvtárában létrehoz egy privát alkönyvtárat, és ott tömöríti a fájlokat. A másolás végén az ideiglenes könyvtárat a tartalmával együtt törli. Ez sikertelen átvitelkor és szabályos megszakításkor is megtörténik. Közvetlenül Linuxon futtatva a `TMPDIR` szerinti könyvtárat használja, ennek hiányában a `/tmp`-t. Egy teljes archívumra elegendő szabad hely kell, több cél esetén is ugyanazt a fájlt tölti fel.
 - **`compress: false`** esetén az rsync SSH-n keresztül, forrásonként másol a tükörből. Megmarad a tükör könyvtárszerkezete, és ugyanazok a kizárási szabályok és metaadat-beállítások érvényesek. Ha például a forrás `/srv/docker`, akkor `preserve_path: false` mellett a fájlokat a távoli gépen a `<célkönyvtár>/docker/` alatt találod. A `retention_count` ilyenkor nem számít. Alapból azok a fájlok is megmaradnak, amelyek csak a távoli gépen vannak meg. **A `sync.delete: true` a távoli gépen is törölhet fájlokat**, az adott forráshoz tartozó alkönyvtáron belül. A dry-run nem csatlakozik SSH-n, ezért ezeket a törléseket nem tudja előre megmutatni. Ha az átvitel félbeszakad, az addigi módosítások és törlések megmaradhatnak.
 
-**Meglévő SSH-s feladat frissítésekor** az eddigi helyi archívumok megmaradnak. Ha továbbra is szeretnél újakat készíteni melléjük, az `archive.enabled: true` mellett az `archive.directory` mezőben is add meg az eddig használt útvonalat. Enélkül az SSH-s feladat akkor sem tárol új archívumot a hoston, ha az alapbeállításokban bekapcsoltad az archiválást. Ha helyben is megőrzöd az archívumot, a program ezt használja fel a tömörített másolatokhoz. SSH-cél nélküli feladatnál továbbra is a `<destination>.archives/<job-name>` az alapértelmezett archívumkönyvtár.
+**Meglévő push feladat frissítésekor** az eddigi helyi archívumok megmaradnak. Ha továbbra is szeretnél újakat készíteni melléjük, az `archive.enabled: true` mellett az `archive.directory` mezőben is add meg az eddig használt útvonalat. Enélkül a push feladat akkor sem tárol új archívumot a hoston, ha az alapbeállításokban bekapcsoltad az archiválást. Ha helyben is megőrzöd az archívumot, a program ezt használja fel a tömörített másolatokhoz. SSH-cél nélküli feladatnál továbbra is a `<destination>.archives/<job-name>` az alapértelmezett archívumkönyvtár.
 
 Az archívumba csak a feladathoz tartozó tükrözött fájlok és könyvtárak kerülnek, a tükör elrendezésének megfelelő relatív útvonalon. A fájlnévben szerepel a helyi dátum és idő, a Unix-epoch óta eltelt nanoszekundumok száma és egy véletlen utótag. Ilyen név például a `documents_2026-11-29_03-00-00_1795917600000000000_6ec7d9a21528.tar.gz`.
 
 A program a végleges archívum mellé először privát `.partial` fájlt ír. Ellenőrzi a gzip adatfolyamot és a tar szerkezetét, majd átnevezi a fájlt. A logban és az állapotjelentésben az ideiglenes archívum mérete és az elkészítéséhez szükséges idő is megjelenik.
 
-Helyi másolatnál a végleges átnevezés előtt a program ellenőrzi, hogy egyezik-e a fájl tartalma. Az SSH-kapcsolathoz szigorú hostkulcs-ellenőrzés és nyilvános kulcsú hitelesítés kell, a távoli gépen pedig rsync, Bash és GNU coreutils szükséges. A portot a kapcsolatnál adhatod meg. A régi formátumnál továbbra is használhatsz SSH-aliast. A megadott távoli útvonal abszolút, és csak betűt, számjegyet, pontot, aláhúzást, kötőjelet és perjelet tartalmazhat.
+Helyi másolatnál a végleges átnevezés előtt a program ellenőrzi, hogy egyezik-e a fájl tartalma. Az SSH-s másolathoz szigorú hostkulcs-ellenőrzés és nyilvános kulcsú hitelesítés kell, a távoli gépen pedig rsync, Bash és GNU coreutils szükséges. A portot a kapcsolatnál adhatod meg. A régi formátumnál továbbra is használhatsz SSH-aliast. Az SSH-s másolat célútvonala abszolút, és csak betűt, számjegyet, pontot, aláhúzást, kötőjelet és perjelet tartalmazhat.
 
 A program a távoli gépen a GNU `df` paranccsal ellenőrzi a szabad helyet és a szabad inode-ok számát. Ha a fájlrendszer nem tudja megbízhatóan megadni a szabad bájtok számát, az átvitel el sem indul. Az archívumot a program ideiglenes néven tölti fel, és a végleges átnevezés előtt összehasonlítja a helyi és a távoli fájl SHA-256-ellenőrzőösszegét. Kapcsolati vagy átviteli hiba esetén a korábban elkészült archívumok megmaradnak. Kényszerített leállításkor, vagy ha takarítás közben elérhetetlenné válik a távoli gép, maradhatnak ideiglenes fájlok, amelyeket utólag megvizsgálhatsz.
 
@@ -614,7 +709,7 @@ A táblázatok a beépített alapértékeket mutatják. Ha egy feladatnál kihag
 | `scheduler.parallel_jobs` | Logikai érték, `false` | Akkor állítsd `true`-ra, ha külön indítod a feladatokat, és azok például független lemezeken dolgoznak. Alapbeállításnál megvárják egymást, így kisebb lehet a lemez terhelése. A `--all` és az induláskori futtatás ettől függetlenül sorrendben halad. |
 | `logging.directory` | Abszolút útvonal a hoston, alapból nincs megadva | Használj például `/srv/backup-logs` könyvtárat, ha a hoston futó loggyűjtőnek közvetlenül el kell érnie a fájlokat. A könyvtár már létezzen, legyen írható, és különüljön el a mentési adatoktól. Ha kihagyod a mezőt, a futások logjai a `BACKUP_STATE_DIR/logs` alá kerülnek. |
 | `logging.retention_days` | Egész szám, 0–36500, alapból `10` | Állítsd `14`-re, ha két hét logjait szeretnéd visszanézni hibakereséshez. A takarítás a fájl korát 24 órás napokban számolja. Az alapérték 10 nap. A `0` kikapcsolja az alkalmazás logjainak takarítását. |
-| `logging.level` | Szöveg, `info` | A `debug` megmutatja, ha egy feladat lockra vár. Ha csak a figyelmeztetések és hibák érdekelnek, válaszd a `warn` szintet. Az `error` csak az alkalmazás hibáit mutatja. Az alapértelmezett `info` a szokásos műveletekről is ír. A kis- és nagybetűk nem számítanak. A parancsok kimenete minden szinten bekerül a logba. |
+| `logging.level` | Szöveg, `info` | A `debug` megmutatja, ha egy feladat lockra vár. Ha csak a figyelmeztetések és hibák érdekelnek, válaszd a `warn` szintet. Az `error` csak az alkalmazás hibáit mutatja. Az alapértelmezett `info` a szokásos műveletekről is ír. A kis- és nagybetűk nem számítanak. A helyi parancsok kimenete minden szinten bekerül a logba. |
 | `defaults` | YAML-objektum, opcionális | A `defaults.sync.min_free_space_mb` értékét állítsd `2048`-ra, ha a feladatoknál közösen 2 GiB tartalékot szeretnél. Az a feladat is ezt örökli, amely csak a `sync.delete` értékét írja felül. A program a beágyazott objektumokat rekurzívan, mezőnként egyesíti. A feladat saját listája teljes egészében felülírja az örökölt listát. Az `exclude: []` például törli az örökölt kizárásokat. Ha a `defaults` hiányzik, minden feladat a beépített értékekből indul ki. |
 | `jobs` | Nem üres lista, kötelező | Ha dokumentumokat óránként, a fotókat pedig hetente mentenéd, adj meg két feladatot. Külön célt is beállíthatsz nekik, és külön látszanak a futási előzményeik. A konfigurációhoz legalább egy feladat kell. |
 
@@ -624,8 +719,10 @@ A táblázatok a beépített alapértékeket mutatják. Ha egy feladatnál kihag
 | --- | --- | --- |
 | `name` | Szöveg, kötelező | A `documents` nevű feladatot a `backup --job documents` paranccsal indíthatod, és ezt a nevet keresd a logokban és az állapotjelentésekben. A név legyen egyedi. 1–63 karakterből állhat, ASCII-betűkből és számjegyekből, valamint aláhúzásból és kötőjelből. Az első karakter betű vagy számjegy legyen. |
 | `schedule` | Szöveg, kötelező | A `"0 3 * * *"` naponta 03:00-ra ütemezi a mentést a megadott időzóna szerint. Letiltott feladatnál is adj meg idézőjelbe tett, ötmezős cron kifejezést. |
-| `sources` | Nem üres lista, kötelező | A `[/srv/photos, /srv/export.sql]` egy futásban menti a könyvtárat és a külön fájlt. Ha bármelyik megadott forrás hiányzik, a szinkronizálás el sem indul. |
-| `sources[].path` | Abszolút útvonal a hoston, a forrást leíró objektumban kötelező | Ha erre a forrásra külön mountellenőrzés kell, adj meg például `path: /mnt/input-drive/reports` értéket, mellé pedig `required_mount` és `sentinel` mezőt. További beállítások nélkül az abszolút útvonalat közvetlenül is beírhatod a listába. |
+| `source_connection` | Csak feladatban, opcionális SSH-kapcsolatnév | Minden forráskönyvtár ezen a gépen található. Helyi forrásnál hagyd ki, push mentésnél is. |
+| `connect_timeout_seconds`, `transfer_timeout_seconds` | Csak pull módban, egész számok, 1–300 és 1–86400 | Az SSH-kapcsolat felépítésére alapból 10 másodperc jut. Az rsync időkorlátja forráskönyvtáranként 3600 másodperc. |
+| `sources` | Nem üres lista, kötelező | Helyi forrásnál a `[/srv/photos, /srv/export.sql]` egy futásban menti a könyvtárat és a külön fájlt. Ha bármelyik megadott forrás hiányzik, a szinkronizálás el sem indul. |
+| `sources[].path` | Abszolút útvonal, a forrást leíró objektumban kötelező | Ha egy helyi forráshoz külön mountellenőrzés kell, adj meg például `path: /mnt/input-drive/reports` értéket, mellé pedig `required_mount` és `sentinel` mezőt. További beállítások nélkül az abszolút útvonalat közvetlenül is beírhatod a listába. |
 | `destination` | Abszolút útvonal a hoston, kötelező | Add meg például a `/srv/backup/photos` útvonalat, hogy a fotómentésnek saját írható tükörkönyvtára legyen, a forrásoktól és a többi feladat céljától elkülönítve. |
 | `force` | Logikai érték, `false` | A `true` megengedi, hogy az új feladat egy meglévő, írható bind mounton belül létrehozza a hiányzó tükörkönyvtárát. Alapbeállításnál a feladat hibával leáll, ha a tükör gyökere hiányzik. Ha már létezik, a feladat mindkét beállítással létrehozhat benne fájlokat és alkönyvtárakat. |
 | `enabled` | Logikai érték, `true` | Amíg előkészíted a mentés célját, állítsd `false`-ra. A feladat a konfigurációban marad. Ilyenkor az ütemező, az induláskori mentés és a `--all` is kihagyja, és kézzel indítva sem fut le. Alapból minden feladat engedélyezett. |
@@ -634,7 +731,8 @@ A táblázatok a beépített alapértékeket mutatják. Ha egy feladatnál kihag
 | `exclude` | Szövegek listája, `[]` | A `["/cache/***", "*.tmp"]` kihagyja a gyorsítótárat és az ideiglenes fájlokat. Minden forráskönyvtárban külön érvényesül, így a gyorsítótárra vonatkozó minta a forrás gyökeréhez képest illeszkedik. Fájlként megadott forrásra nincs hatással. Üres listánál nincs kizárás. |
 | `pre_commands` | Lista, `[]` | Adj meg például egy `docker exec app export-data` előparancsot, ha a tükrözés előtt friss adatbázis-dump kell. Üres listánál a mentés a forráson már elérhető fájlokkal kezdi a szinkronizálást. [Adatbázis-exportálási példák](examples/databases/README.md) |
 | `post_commands` | Lista, `[]` | Ha saját ellenőrzést szeretnél a sikeres tükrözés és elsődleges archiválás után, meghívhatsz például egy `/usr/local/bin/check-backup` scriptet. Ha hibával tér vissza, a futás sikertelen, a program pedig ebben a futásban kihagyja a régi archívumok takarítását. Üres listánál nincs utóparancs. |
-| `pre_commands[].command`, `post_commands[].command` | Nem üres szöveg, a parancsot leíró objektumban kötelező | Ha egy exporthoz egyedi időkorlát kell, használj objektumot, például `{command: "docker exec app export-data", timeout_seconds: 900}`. Ha csak a parancs szövegét adod meg, az alapbeállítások érvényesek. A mentési folyamat a saját környezetében adja át a parancsot a `bash -c`-nek. |
+| `pre_commands[].command`, `post_commands[].command` | Nem üres szöveg, a parancsot leíró objektumban kötelező | Ha egy exporthoz egyedi időkorlát kell, használj objektumot, például `{command: "docker exec app export-data", timeout_seconds: 900}`. Ha csak a parancs szövegét adod meg, az alapbeállítások érvényesek. A helyi parancsokat a `bash -c` futtatja. |
+| `pre_commands[].run_on`, `post_commands[].run_on` | `source` vagy `destination`, alapból nincs megadva | Ha kihagyod, a parancs helyben fut. Lásd [a mentés iránya szerinti bontást](#központi-mentés-pull-módban). |
 | `pre_commands[].timeout_seconds`, `post_commands[].timeout_seconds` | Egész szám, 1–86400, alapból `300` | Ha egy export öt percnél tovább tarthat, adj több időt, például `900` másodpercet. Ez 15 perc. Ha kihagyod, öt perc után lejár az időkorlát. Az időtúllépés parancshibának számít. |
 | `pre_commands[].continue_on_error`, `post_commands[].continue_on_error` | Logikai érték, `false` | Opcionális műveletnél, például diagnosztikai adatgyűjtésnél a `true` megengedi a folytatást. Előparancsnál a hiba bekerül a jelentésbe, és a futás eredménye legjobb esetben is `partial`. Utóparancsnál lefuthat a sor többi parancsa, de az egész futás sikertelen. Alapbeállításnál a parancsok sora az első hibánál megáll. |
 | `required_mount`, `sentinel` | Opcionális útvonal és YAML-objektum | A feladat szintjén megadva a tükör célját ellenőrzik. Ha a forrás és az archívum külön külső lemezen van, a forrás objektumán és az `archive` alatt külön állítsd be őket. Helyi másolatoknál ugyanezek a mezők használhatók. Részletek a következő táblázatban. |
@@ -645,13 +743,13 @@ A táblázatok a beépített alapértékeket mutatják. Ha egy feladatnál kihag
 
 | Mező | Típus és alapérték | Mikor használd? |
 | --- | --- | --- |
-| `sync.delete` | Logikai érték, `false` | Ha `true`, a forrásból hiányzó fájlok a tükör és az rsync-kel készülő SSH-s másolat megfelelő alkönyvtárából is törlődnek. Alapból megmaradnak. A `--dry-run` csak a tervezett helyi törléseket mutatja meg. |
+| `sync.delete` | Logikai érték, `false` | Ha `true`, a forrásból hiányzó fájlok a tükör és az rsync-kel készülő SSH-s másolat megfelelő alkönyvtárából is törlődnek. Alapból megmaradnak. A `--dry-run` csak helyi forrás esetén mutatja meg a tükörből törlendő fájlokat. |
 | `sync.min_free_space_mb` | Egész szám, 0–1000000000, alapból `1024` | A `2048` érték legalább 2 GiB szabad helyet követel meg a tükör frissítése előtt. Alapból 1024 MiB kell. A `0` kikapcsolja a bájtban mért alsó határt. A szabad inode-okat a program továbbra is ellenőrzi, ha a fájlrendszer megadja a számukat. |
 | `sync.hardlinks` | Logikai érték, `false` | Állítsd `true`-ra, ha a forrásban több fájlnév ugyanarra az inode-ra mutat, és a tükörben is hard linkeket szeretnél. Ez egy-egy könyvtár átvitelén belül működik. Alapbeállításnál az rsync külön fájlokként másolhatja őket. |
 | `sync.acls` | Logikai érték, `false` | Akkor érdemes `true`-ra állítani, ha például egy megosztott könyvtárban név szerint adtál jogot felhasználóknak vagy csoportoknak. Bekapcsolva az rsync és az archiválás is megőrzi az ACL-eket. Alapbeállításnál az rsync csak a szokásos jogosultsági biteket másolja át. |
 | `sync.xattrs` | Logikai érték, `false` | Használd a `true` értéket, ha egy alkalmazás kiterjesztett attribútumokban tárol adatot, például `user.comment` néven. Az rsync és az archiválás egyaránt átveszi ezeket, ha a fájlrendszer és a jogosultságok engedik. Az rsync alapbeállításnál kihagyja a forrás xattr-adatait. |
 | `archive.enabled` | Logikai érték, `false` | Kapcsold be, ha helyben is megőriznéd a korábbi verziókat. SSH-cél esetén az `archive.directory` mezőt is töltsd ki hozzá. Az SSH-s másolat tömörítését ettől függetlenül állíthatod be. |
-| `archive.directory` | Abszolút útvonal a hoston, opcionális | Válassz írható könyvtárat a tükrön és a forrásokon kívül, például `/srv/archives/photos`. Ha kihagyod, az SSH-s feladat nem tárol helyben archívumot. SSH-cél nélkül az alapértelmezett útvonal `<destination>.archives/<job-name>`. |
+| `archive.directory` | Abszolút útvonal a hoston, opcionális | Válassz írható könyvtárat a tükrön és a forrásokon kívül, például `/srv/archives/photos`. Ha kihagyod, a push feladat nem tárol helyben archívumot. SSH-cél nélkül az alapértelmezett útvonal `<destination>.archives/<job-name>`. |
 | `archive.force` | Logikai érték, `false` | A `true` engedi, hogy a program egy előkészített, írható fájlrendszeren létrehozza a hiányzó archívumkönyvtárat. A mount és a jelzőfájl ellenőrzése továbbra is lefut. Alapbeállításnál a hiányzó könyvtár archiválási hibát okoz. |
 | `archive.format` | Szöveg, `tar.gz` | Írd be a `tar.gz` értéket, ha a konfigurációban is fel szeretnéd tüntetni, milyen formátumból lehet visszaállítani. Ez az egyetlen támogatott érték. Kihagyva is gzip-pel tömörített tar archívum készül. |
 | `archive.retention_count` | Egész szám, 0–100000, alapból `5` | Napi mentéshez állítsd `7`-re, ha a takarítás után hét kész elsődleges archívumot szeretnél megtartani. Ez darabszám, ezért kimaradó futásoknál hét napnál hosszabb időszakot is lefedhet. Alapból öt archívum marad. A `0` az összeset megtartja. |
@@ -703,7 +801,7 @@ A helyi adatútvonalak a mountolt könyvtárfán belül abszolútak. Szóköz le
 | `TZ` | `UTC`, ha hiányzik | Add meg a folyamat környezetében például a `TZ=Europe/Budapest` beállítást. Ha a YAML-ban beállítod a `timezone` értékét, az elsőbbséget élvez. Ha egyik sincs megadva, az ütemezés és az időbélyegek UTC-t használnak. |
 | Az `mqtt.*_env` mezőkben megadott változók | Alapból nincsenek megadva | Ha a YAML hivatkozik rájuk, adj nekik egysoros értéket. Ilyen változó lehet a `BACKUP_MQTT_USERNAME` és a `BACKUP_MQTT_PASSWORD`. Ha egy hivatkozott változó hiányzik vagy üres, az MQTT-küldés meghiúsul. |
 
-Az elő- és utóparancsok öröklik a folyamat környezetét. Csak azokat a változókat add át, amelyek a szolgáltatásnak vagy a parancsoknak kellenek.
+A helyi elő- és utóparancsok öröklik a folyamat környezetét. Csak azokat a változókat add át, amelyek a szolgáltatásnak vagy a parancsoknak kellenek.
 
 ## Parancssori használat
 
@@ -722,7 +820,7 @@ docker compose exec backup backup --config /app/config.yaml --validate
 docker compose run --rm backup backup --all
 ```
 
-A kapcsolók leírását a `backup --help` mutatja, a verziót a `backup --version` írja ki. A `--validate` a YAML-t és az összes ütemezést ellenőrzi. A mountokat, a források és célok tényleges elérhetőségét, valamint a szabad helyet a program a mentés vagy a dry-run során vizsgálja.
+A kapcsolók leírását a `backup --help` mutatja, a verziót a `backup --version` írja ki. A `--validate` a YAML-t és az összes ütemezést ellenőrzi. A mountokat, a helyi források és célok tényleges elérhetőségét, valamint a szabad helyet a program a mentés vagy a dry-run során vizsgálja.
 
 Ha fut a szolgáltatás, a kézi mentést és a listázást is `docker compose exec`-kel indítsd, hogy a szolgáltatás ellenőrzött konfigurációs snapshotját használd. Ha az ütemező áll, a `docker compose run --rm` friss konténert indít, és az aktuális konfigurációs fájlt tölti be. A `--all` az engedélyezett feladatokat sorrendben futtatja, és egy hiba után is folytatja a többivel.
 
@@ -737,7 +835,7 @@ Ha fut a szolgáltatás, a kézi mentést és a listázást is `docker compose e
 
 Ha a `--all` többféle hibával zárul, a kilépési kódok csökkenő prioritása 1, 2, 3 és 4. Ha ugyanaz az ütemezett feladat már fut vagy várakozik, a program logolja a kihagyott indítást, és 0-val lép ki, így az ütemező ezt nem jelzi hibának.
 
-A dry-run ellenőrzi az útvonalakat, és megmutatja a ténylegesen érvényes konfigurációt a kényes értékek kitakarásával. Ha a cél szülőkönyvtára létezik, az rsync saját dry-run módjával tételesen kilistázza a változásokat. A kimenetben látszanak a tervezett archívumok, a másolati célok és a helyi megőrzési szabály alapján törlésre jelölt fájlok is.
+A dry-run ellenőrzi az útvonalakat, és megmutatja a ténylegesen érvényes konfigurációt a kényes értékek kitakarásával. Helyi forrásnál, ha a cél szülőkönyvtára létezik, az rsync saját dry-run módjával tételesen kilistázza a változásokat. A kimenetben látszanak a tervezett archívumok, a másolati célok és a helyi megőrzési szabály alapján törlésre jelölt fájlok is.
 
 Dry-runban kimaradnak az elő- és utóparancsok, az MQTT-küldés, a rendes futási log és az állapotfrissítés. Ha hiányzik a cél szülőkönyvtára, vagy a forrást egy kihagyott előparancs hozná létre, a becslés hiányos lehet. A távoli ellenőrzést és takarítást a program a tényleges futásra hagyja. A dry-run végrehajtási lock nélkül fut, így közben egy valódi mentés módosíthatja a vizsgált tükröt.
 
@@ -747,7 +845,7 @@ A konténer újralétrehozásakor tartsd meg a Compose-projektet, az állapotot 
 
 ## Logok és konténerállapot
 
-Minden futáshoz külön, privát `<job>_<run-id>.log` készül. Alapbeállításnál a fájl a `BACKUP_STATE_DIR/logs` alá kerül. Ha megadtad a `logging.directory` mezőt, a program az ott megadott, meglévő könyvtárba ír. Az eseményeket és a parancsok kimenetét a konténer logging driverének is elküldi. A logban szerepel a helyi idő az UTC-eltolással, az üzenet súlyossága, a feladat és a művelet, hiba esetén pedig szükség szerint a hibakód.
+Minden futáshoz külön, privát `<job>_<run-id>.log` készül. Alapbeállításnál a fájl a `BACKUP_STATE_DIR/logs` alá kerül. Ha megadtad a `logging.directory` mezőt, a program az ott megadott, meglévő könyvtárba ír. Az eseményeket és a helyi parancsok kimenetét a konténer logging driverének is elküldi. A logban szerepel a helyi idő az UTC-eltolással, az üzenet súlyossága, a feladat és a művelet, hiba esetén pedig szükség szerint a hibakód.
 
 A program a mentésektől függetlenül, minden éjfélkor takarítja a régi futási logokat. A fájl módosítási idejét veszi alapul. Az aktív, lockolt logokat, a szimbolikus linkeket és a saját fájlnévformátumától eltérő fájlokat kihagyja. A Compose az alkalmazástól függetlenül forgatja a saját JSON-logjait 10 MB-os mérethatárral, legfeljebb három fájlt tartva meg.
 

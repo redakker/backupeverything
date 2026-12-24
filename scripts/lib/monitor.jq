@@ -22,7 +22,7 @@ def snapshot($at;$uptime;$version):
     (if .enabled then $forecast[$id] else null end) as $next |
     obligation($j;$config.timezone;$prior[$id];$s.last_successful_execution;$next) as $deadline |
     (.enabled and $r=="running") as $running |
-    {key:$id,value:($s + {updated_at:$at,enabled,schedule,running:$running,next_execution:$next,
+    {key:$id,value:($s + {updated_at:$at,enabled,schedule,direction,source_connection,running:$running,next_execution:$next,
       status:(if .enabled|not then "disabled" elif $running then "running"
         elif $r=="interrupted" then "interrupted" else $s.last_status // $r // "unknown" end),
       overdue:(if .enabled|not then false elif $deadline==null or $next==null or $s==null then null

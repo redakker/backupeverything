@@ -1,0 +1,47 @@
+name: central
+timezone: UTC
+# Use the editor to install keys for these names before starting the scheduler.
+ssh_connections:
+  vps: {host: vps.example.net, port: 2222, username: backup}
+  lab: {host: lab.example.net, username: backup}
+
+jobs:
+  - name: websites
+    schedule: "0 1 * * *"
+    source_connection: vps
+    sources: ["/srv/web sites"]
+    destination: /srv/backupeverything/pulls/web
+    force: true
+    exclude: ["cache/"]
+    archive: {enabled: true, force: true, retention_count: 7}
+
+  - name: postgres
+    schedule: "30 1 * * *"
+    source_connection: vps
+    sources: [/srv/exports/app]
+    destination: /srv/backupeverything/pulls/db
+    force: true
+    exclude: ["*.tmp"]
+    pre_commands:
+      - run_on: source
+        timeout_seconds: 900
+        command: |
+          set -eu
+          umask 077
+          cd /srv/exports/app
+          test ! -e app.dump
+          pg_dump -w -Fc app > app.tmp
+          mv app.tmp app.dump
+    archive: {enabled: true, force: true, retention_count: 14}
+    post_commands:
+      - run_on: source
+        command: rm -f /srv/exports/app/app.dump
+
+  - name: homelab
+    schedule: "0 */6 * * *"
+    source_connection: lab
+    sources: [/srv/photos, /srv/documents]
+    destination: /srv/backupeverything/pulls/lab
+    force: true
+    # Mirror only. Keep files removed on the source.
+    sync: {delete: false}

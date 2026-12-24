@@ -235,8 +235,9 @@ make_report() {
     jq -cn --arg name "$(jq -r '.name' <<< "$CONFIG")" --arg job "$JOB_NAME" --arg status "$status" \
         --arg start "$STARTED" --arg finish "$finish" --arg last "$last" --argjson duration "$duration" \
         --argjson bytes "$ARCHIVE_BYTES" --argjson archive_seconds "$ARCHIVE_SECONDS" --argjson space "$PRIMARY_FREE" \
+        --argjson direction "$(jq -c '{direction,source_connection}' <<< "$JOB")" \
         --argjson errors "$ERRORS" --argjson copies "$COPY_REPORTS" '
-        {name:$name,job:$job,status:$status,started_at:$start,
+        $direction + {name:$name,job:$job,status:$status,started_at:$start,
          finished_at:(if $finish=="null" then null else $finish end),
          last_success_at:(if $last=="null" then null else $last end),
          duration_seconds:$duration,archive_size_bytes:$bytes,archive_duration_seconds:$archive_seconds,

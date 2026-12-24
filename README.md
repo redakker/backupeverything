@@ -14,6 +14,7 @@ backupeverything mirrors Linux files and directories with rsync. Configure sourc
 - [Jobs and schedules](#jobs-and-schedules)
 - [Practical examples](#practical-examples)
 - [Database exports and consistency](#database-exports-and-consistency)
+- [Centralized pull backups](#centralized-pull-backups)
 - [SSH connections](#ssh-connections)
 - [Archives, copies and retention](#archives-copies-and-retention)
 - [Configuration reference](#configuration-reference)
@@ -127,9 +128,10 @@ Unique job name > documents
 Schedule type > 7
 Time (HH:MM) > 03:00
 [SUCCESS] Schedule configured in draft. Daily at 03:00 (0 3 * * *)
-First source file or directory > /srv/documents
+Direction > 1
+First local source file or directory > /srv/documents
 Another source path, e to edit, Enter to finish >
-Mirror destination > /mnt/backup/documents
+Local mirror destination > /mnt/backup/documents
 Add job to draft? (y / a advanced / :b back / n cancel) > y
 [SUCCESS] Job 'documents' added to the draft.
 ```
@@ -138,7 +140,7 @@ Add job to draft? (y / a advanced / :b back / n cancel) > y
 - Choose `a` at review for advanced settings. In an existing deployment choose **6** and a job number. Edit protected sources, mirror creation (`15`), exclusions, sync and deletion, archives, local or SSH copies, mount guards and commands. Prepare missing directories or explicitly enable `force` on each supported destination. The editor creates no backup directories. Use `c` in the job list to clone into a separate mirror. A clone starts disabled and needs disjoint write paths even while disabled. Review inherited archive and copy destinations. Use `m` to move a job.
 - Press Enter to keep a value. `0` accepts a section and goes back, `:b` goes back, `:c` cancels the current section or wizard. Use `:u` to unset optional fields and `:i` to inherit. Double a leading colon to enter a literal token, for example `::c`. In a list, enter a number to edit, `a` to add, `m` to move and `r` to remove. `x` writes an empty list where allowed.
 - **5** changes global job defaults. Nested maps merge field by field. Editing an inherited list replaces the whole list for that job. For instance, `exclude: []` clears all exclusions while `:i` restores inheritance. Review the origin labels and effective configuration when changing defaults.
-- At a command prompt use `:m` for multiline input. End with `:end` alone, use `::end` for a literal terminator and add a final blank line for a trailing newline. Commands are stored literally and run later with the backup service's privileges. Configure MQTT credentials separately. Enter only variable names or file paths. The editor never reads referenced MQTT secrets, runs hooks or contacts the broker. SSH access occurs only during setup, connection tests and managed destination checks.
+- At a command prompt use `:m` for multiline input. End with `:end` alone, use `::end` for a literal terminator and add a final blank line for a trailing newline. Commands are stored literally. Local commands use the backup service’s privileges and remote commands use the SSH account. Configure MQTT credentials separately. Enter only variable names or file paths. The editor never reads referenced MQTT secrets, runs hooks or contacts the broker. SSH access occurs only during setup, connection tests, explicit source checks and managed destination checks.
 - Return to the main menu. **7** checks the draft with the engine schema, timezone data, path conflict rules and Supercronic. **8** shows changes, effective settings or job summaries. Raw YAML can expose commands and requires confirmation. **9** validates again and asks before writing. **0** offers to save, discard or return if you have unsaved changes. You can still edit YAML manually.
 
 ### Save and apply
@@ -390,7 +392,7 @@ volumes:
 2. Each run locks its job and, by default, waits for the global lock. It opens a run log, records `running`, checks its primary destination, and runs any pre-commands.
 3. Before synchronization the engine checks the destination again and checks all sources. Each source is synchronized to its own subtree or file. The default mirror keeps extra files.
 4. The engine builds any requested archive from the job’s mirrored entries, verifies it, and attempts each copy independently. An SSH copy can also sync those entries directly with rsync.
-5. Post-commands run after successful primary synchronization and, when enabled, successful primary archive creation. The engine applies retention to destinations that received a verified archive after post-commands pass. It records a final status and preserves the previous successful timestamp across failed or partial attempts.
+5. Post-commands run after successful primary synchronization and, when enabled, successful primary archive creation. The engine applies retention to destinations that received a verified archive after post-commands pass. Pulls also require all preceding stages to be error-free before pruning. It records a final status and preserves the previous successful timestamp across failed or partial attempts.
 
 Rsync uses size and modification time to decide whether regular files changed. It copies permissions and modification times, requests numeric IDs, and preserves symbolic links found inside source directories as links. Special files such as devices and sockets are skipped. Ownership preservation depends on the running user's privileges and destination filesystem. Hardlinks, ACLs, and extended attributes can be enabled separately. Hardlinks are preserved within an individual directory transfer. Source paths and mirror root paths must be real segments without symbolic links, including when a source is a single file.
 
@@ -416,7 +418,7 @@ Directory contents are synced under the basename in either mode, even when the c
 
 `exclude` uses rsync patterns within each directory source. For example, `".git/"` applies anywhere, `"/cache/***"` selects the source-root cache subtree, and `"*.tmp"` matches temporary names. An explicitly configured file source is always selected. Existing excluded entries are protected from deletion by default. Archives represent the resulting mirror under the current job's selected paths, so old or excluded files already in those mirrored subtrees may still appear.
 
-With `sync.delete: false`, deleting a file from the source leaves its copy on the next run. With `sync.delete: true`, rsync deletes it from the corresponding directory subtree only. Unrelated mirror siblings are outside that deletion scope. Inspect a dry run for `*deleting` lines before enabling deletion on an existing mirror. A missing required source stops the run before synchronization starts. Rsync exit 0 means the transfer succeeded. Every nonzero exit is a failure, including 23 for partial transfer and 24 for vanished source files. A live filesystem can change during a run. File-level updates or completed deletions can survive a failed mirror update.
+With `sync.delete: false`, deleting a file from the source leaves its copy on the next run. With `sync.delete: true`, rsync deletes it from the corresponding directory subtree only. Unrelated mirror siblings are outside that deletion scope. For local sources inspect a dry run for `*deleting` lines before enabling deletion on an existing mirror. A missing required source stops the run before synchronization starts. Rsync exit 0 means the transfer succeeded. Every nonzero exit is a failure, including 23 for partial transfer and 24 for vanished source files. A live filesystem can change during a run. File-level updates or completed deletions can survive a failed mirror update.
 
 ## Host filesystem and mounts
 
@@ -427,7 +429,7 @@ Compose binds the directory selected by `BACKUP_HOST_ROOT` to `/host` in the con
 | `/srv/photos` | `/srv/photos` | `/mnt/srv/photos` |
 | `/backup/photos` | `/backup/photos` | `/mnt/backup/photos` |
 
-This mapping also applies to configured log directories, local copies, archive directories, mount checks, and secret files. Remote SSH destinations use the remote host's paths.
+This mapping also applies to configured log directories, local copies, archive directories, mount checks, and secret files. SSH sources and destinations use the remote host's paths.
 
 The selected mount root must already exist and is writable wherever the container has permission. Use a smaller mount root to limit exposure. For separate read-only source mounts and narrowly scoped write access, use an example with explicit binds. Put each bind at `/host` plus the path used in its YAML configuration, and set `bind.create_host_path: false`. Prepare the bind roots before startup. A job with `force: true` can create its destination under an existing writable bind. [Docker bind mounts](https://docs.docker.com/engine/storage/bind-mounts/)
 
@@ -471,6 +473,7 @@ Each directory contains a complete Compose file, config, environment example, an
 | [Exclusions and deletion](examples/exclusions/README.md) | Source-root patterns and dry-run deletion output |
 | [Compressed archives](examples/archives/README.md) | Daily tar.gz with five retained archives |
 | [External drive](examples/external-drive/README.md) | Exact mount and sentinel verification, independent retention |
+| [Central pull backups](examples/pull-backup/README.md) | Three jobs, two servers, local archives and a remote PostgreSQL export |
 | [Remote SSH](examples/remote-backup/README.md) | SSH key setup, temporary tar.gz uploads with remote retention, and plain rsync |
 | [Databases](examples/databases/README.md) | MariaDB, MySQL, PostgreSQL, and SQLite exports |
 | [MQTT](examples/mqtt/README.md) | Optional broker authentication and status |
@@ -479,11 +482,99 @@ Each directory contains a complete Compose file, config, environment example, an
 
 ## Database exports and consistency
 
-Hooks run in order inside the backup process environment using `bash -c`. They may call a client already installed in an application container using `docker exec`. For database exports, write a temporary file in the final dump's directory and rename it only if the dump succeeds. Bind that directory read-write into the exporting container and read-only into the backup container, so the engine can recheck and copy the final file. A container-internal path or Docker-managed volume is visible to the backup process only if explicitly exposed.
+Local hooks run in order inside the backup process environment using `bash -c`. They may call a client already installed in an application container using `docker exec`. For database exports, write a temporary file in the final dump's directory and rename it only if the dump succeeds. Bind that directory read-write into the exporting container and read-only into the backup container, so the engine can recheck and copy the final file. A container-internal path or Docker-managed volume is visible to the backup process only if explicitly exposed.
 
 Keep the connection details in a private client option file, `.pgpass`, an existing local authentication mechanism, or a secret store. A relational database requires a consistent export strategy for the data being backed up. MariaDB/MySQL `--single-transaction` suits transactional tables when concurrent schema changes are avoided. Coordinate writes to nontransactional tables. `pg_dump` exports one PostgreSQL database. Capture roles and tablespaces separately with `pg_dumpall --globals-only` if they are needed. SQLite's CLI can dump or back up a database through its connection. Copying active database files can capture data and journals from different points in time.
 
-A pre-command normally stops the job on failure. `continue_on_error: true` permits subsequent commands, records the error, and yields at best a partial result. A failed post-command yields a failed run and suppresses retention for that run. Its `continue_on_error` option permits later post-commands. Initial timeout is 300 seconds per command. Hooks receive empty stdin and can supply their own input with redirects or heredocs. When a job is interrupted, local hook processes are signaled. Commands launched through Docker or another remote service can outlive their local client, so design exports to tolerate retries. Hook text is excluded from logs and redacted in dry runs. Hook output goes directly to the run log and container logs. Avoid printing secrets or enabling shell tracing.
+A pre-command normally stops the job on failure. `continue_on_error: true` permits subsequent commands, records the error, and yields at best a partial result. A failed post-command yields a failed run and suppresses retention for that run. Its `continue_on_error` option permits later post-commands. Initial timeout is 300 seconds per command. Local hooks receive empty stdin and can supply their own input with redirects or heredocs. When a job is interrupted, local hook processes are signaled. Commands launched through Docker or another remote service can outlive their local client, so design exports to tolerate retries. Hook text is excluded from logs and redacted in dry runs. Local hook output goes directly to the run log and container logs. Avoid printing secrets or enabling shell tracing.
+
+## Centralized pull backups
+
+Choose the direction **per job**. The engine infers it from the endpoints. Leave `direction` out of YAML. You can mix all three kinds in one file.
+
+| Job | When to use it | `run_on: source` | `run_on: destination` |
+| --- | --- | --- | --- |
+| Local | Mirror local files to a disk or mounted share. | Local | Local |
+| Push | Keep a local mirror and send a copy to an SSH destination under `copies`. | Local | SSH copy host |
+| Pull | Set `source_connection` to collect remote directories into a local mirror without giving the source access to backup storage. | SSH source host | Local |
+
+A string command or a command without `run_on` **always runs locally**, inside the backup container in Docker. With several SSH copies a destination command is ambiguous. Split that push job or leave the command local. Each remote command runs once in its own non-interactive `sh -s` session, in list order, using the endpoint's SSH settings and the command's timeout. Remote output is suppressed. A disconnect or timeout can leave work running on the server.
+
+### Example with two servers
+
+The [selective Compose example](examples/pull-backup/docker-compose.yaml) uses the regular image and existing data and state mounts. Prepare `/srv/backupeverything/pulls` on the backup host. This is the only host tree required for backup data. No host root, Docker socket or remote source bind is needed. Adapt the [example configuration](examples/pull-backup/config.yaml) before starting the service.
+
+```yaml
+name: central
+timezone: UTC
+ssh_connections:
+  vps: {host: vps.example.net, port: 2222, username: backup}
+  lab: {host: lab.example.net, username: backup}
+
+jobs:
+  - name: websites
+    schedule: "0 1 * * *"
+    source_connection: vps
+    sources: ["/srv/web sites"]
+    destination: /srv/backupeverything/pulls/web
+    force: true
+    exclude: ["cache/"]
+    archive: {enabled: true, force: true, retention_count: 7}
+
+  - name: postgres
+    schedule: "30 1 * * *"
+    source_connection: vps
+    sources: [/srv/exports/app]
+    destination: /srv/backupeverything/pulls/db
+    force: true
+    exclude: ["*.tmp"]
+    pre_commands:
+      - run_on: source
+        timeout_seconds: 900
+        command: |
+          set -eu
+          umask 077
+          cd /srv/exports/app
+          test ! -e app.dump
+          pg_dump -w -Fc app > app.tmp
+          mv app.tmp app.dump
+    archive: {enabled: true, force: true, retention_count: 14}
+    post_commands:
+      - run_on: source
+        command: rm -f /srv/exports/app/app.dump
+
+  - name: homelab
+    schedule: "0 */6 * * *"
+    source_connection: lab
+    sources: [/srv/photos, /srv/documents]
+    destination: /srv/backupeverything/pulls/lab
+    force: true
+    sync: {delete: false}
+```
+
+Both VPS jobs reuse the same credentials. The first keeps seven verified archives. The second keeps fourteen database archives. The home server supplies a mirror only. To add a local or push job, give it separate paths and expose its local sources read-only.
+
+**PostgreSQL.** Give the SSH user a private, writable `/srv/exports/app`, `pg_dump` and non-interactive database access, for example peer authentication. Keep passwords out of YAML and commands. The export moves into place only after `pg_dump` succeeds. The post-command removes that single file only after the mirror and verified local archive exist. If retrieval or archiving fails, the next export stops at `test ! -e app.dump` to protect the pending dump. Secure and verify it separately before moving it aside and retrying. Omit both hooks if another process manages exports.
+
+### Prepare and test the source
+
+1. On each server, create a dedicated account such as `backup` with a POSIX-compatible login shell. Install rsync and make SSH reachable from the backup host. No BackupEverything, Docker or root login is required on the source. Grant read access to selected files and read/search access to directories using a group or ACL. Allow traversal of parents. Check as that user, for example `command -v rsync && test -r "/srv/web sites" && test -x "/srv/web sites"`.
+2. Run `docker compose run --rm configurator`. For connections already listed in YAML, use **10 SSH Connections → 5** to set up keys or **3** to test existing keys. For a new name, use **2** and follow the [fingerprint and key installation steps](#set-up-the-first-backup). **6** saves an offline definition without contacting the server. Complete setup before the first run. Never bypass host key verification.
+3. Under **6 Manage backup jobs → a**, enter a name and schedule, then choose **3 Pull**. Select or add a connection, enter the remote directories and the local mirror, and review the summary. Use **a** at review or select an existing job to edit. **17** changes direction or connection, **18** optionally checks login, rsync and source access. **10** controls archives and retention. In **12/13**, use **4** in the command form to choose its location. Review inherited commands when changing direction. Save with **9** and recreate the service to load its new snapshot.
+4. Use `docker compose exec backup backup --validate` and `docker compose exec backup backup --job websites --dry-run`. Both work offline. The preview shows the plan and local retention candidates. Without remote access it cannot enumerate file changes or deletions. Run `docker compose exec backup backup --job websites` and verify the mirror under `web/srv/web sites` and archives under `web.archives/websites`.
+
+### Transfer and retention
+
+- All `sources` in a pull are absolute directories on one server. Spaces and quotes are supported. Avoid symlink components, dot segments, `/`, rsync wildcards (`*`, `?`, `[`) and backslashes. `HOST_ROOT` and mount guards apply to local paths only. Separate jobs can share sources and connections. Pull jobs can have local archive copies only. Use `copies: []` to clear inherited SSH copies.
+- The engine checks every source after pre-commands, receives each via rsync into a private `.pull.*` directory under the mirror, then updates the selected subtrees locally. Unchanged files can be hardlinked from the existing mirror. When rsync reports the transferred file size, the local update requires that much space in addition to the reserve. Allow room for staging, local updates and a complete archive. A failed download leaves the prior mirror intact. The local update is file-based and can be interrupted partway. `sync.delete` is off by default and affects only local mirror subtrees on pulls. Source files are never pruned.
+- Post-commands run after the primary mirror and any primary archive succeed, including after a continued pre-command error or a secondary copy error. They do not run after a required pre-command, transfer or primary archive failure. A failed post-command fails the job. A failed or partial pull skips pruning. A verified archive can remain after a subsequent hook failure. Only full success advances the last success time. Job reports and MQTT job state include `direction` and `source_connection`. Statistics, topics and discovery IDs stay compatible.
+
+### Troubleshooting and security
+
+- For permission or path errors, test login and the directory in the editor, check parent traversal, individual files and rsync in the non-interactive PATH. For authentication or host key failures, follow the [SSH checks](#protect-test-or-remove-a-connection).
+- For a failed hook check its exit code, tools and permissions as the SSH user. For insufficient space inspect bytes, inodes and quotas. After a forced stop check for abandoned staging directories with the job stopped.
+- For timeouts, interruptions or an offline server check DNS, routing, firewall and port, then retry manually or wait for the next schedule. Separately invoked jobs can run concurrently with `scheduler.parallel_jobs: true`.
+- Restrict SSH access to the backup host at the network level where practical. Limit allowed commands while permitting the login, directory checks and rsync sender. Remote hooks may need extra tools and privileges. Protect the private keys, configuration and backup storage from source accounts. Treat incoming files as untrusted. Pull alone gives no immutability or ransomware guarantee. Keep independently retained snapshots or offline copies and test restores.
 
 ## SSH connections
 
@@ -553,11 +644,11 @@ Every job updates a local mirror first. The SSH copy above needs no `archive` bl
 - **`compress: true` (default)** uploads a verified tar.gz. The example keeps the newest 14 archives on the server. The engine uses a private directory under the container’s `/tmp` and removes it after copying, including on failure or a handled interruption. Native runs use `TMPDIR` or `/tmp`. Allow enough free space for one complete archive. Multiple compressed copies share it.
 - **`compress: false`** runs rsync over SSH for each mirrored source. It preserves the mirror layout, exclusions and metadata settings. For example, with `preserve_path: false`, the source `/srv/docker` appears at `<remote-directory>/docker/`. Plain copies ignore `retention_count`. By default extra files stay in place. **`sync.delete: true` can delete remote files** within each directory source’s subtree. Dry runs skip SSH and cannot preview those deletions. A failed transfer can leave individual files updated or deleted.
 
-**Upgrading an SSH job** — If you relied on the implicit local archive directory, set `archive.enabled: true` and specify its path in `archive.directory` to continue keeping local history. Without that path an SSH job leaves old local archives untouched and skips new ones, even with inherited archiving enabled. An explicitly enabled local archive is reused for compressed copies. Jobs without SSH still default to `<destination>.archives/<job-name>` when archiving is enabled.
+**Upgrading a push job** — If you relied on the implicit local archive directory, set `archive.enabled: true` and specify its path in `archive.directory` to continue keeping local history. Without that path a push job leaves old local archives untouched and skips new ones, even with inherited archiving enabled. An explicitly enabled local archive is reused for compressed copies. Jobs without SSH copies, including pulls, default to `<destination>.archives/<job-name>` when archiving is enabled.
 
 An archive contains only the job’s mirrored entries, with relative paths or basenames according to the mirror layout. A name such as `documents_2026-11-29_03-00-00_1795917600000000000_6ec7d9a21528.tar.gz` includes local wall time, epoch nanoseconds, and a random suffix. The engine writes a private `.partial` file beside the final archive, checks the gzip stream and tar structure, then renames it. Size and duration are logged and reported even for temporary archives.
 
-Local archive copies verify the bytes before final rename. SSH copies require strict host key verification, public key authentication, rsync, Bash, and GNU coreutils on the server. Set the port on a named connection or use an SSH alias with legacy syntax. Configured remote paths are absolute and restricted to letters, digits, dot, underscore, hyphen and slash. The engine checks remote free space and inodes with GNU `df`. An unreliable free byte count fails the preflight. For compressed transfers it uploads to a distinct temporary path and confirms the SHA-256 digest before final rename. Previous completed archives survive connection and transfer failures. A forced shutdown or an unreachable server during cleanup can leave temporary files for inspection.
+Local archive copies verify the bytes before final rename. SSH copies require strict host key verification, public key authentication, rsync, Bash, and GNU coreutils on the server. Set the port on a named connection or use an SSH alias with legacy syntax. Configured SSH copy destinations are absolute and restricted to letters, digits, dot, underscore, hyphen and slash. The engine checks remote free space and inodes with GNU `df`. An unreliable free byte count fails the preflight. For compressed transfers it uploads to a distinct temporary path and confirms the SHA-256 digest before final rename. Previous completed archives survive connection and transfer failures. A forced shutdown or an unreachable server during cleanup can leave temporary files for inspection.
 
 Each archive directory or compressed copy destination keeps the newest `retention_count` completed files for that job. Defaults are five at each location, and zero keeps all completed archives. A location is pruned only after a new archive has been verified there and required post-commands have passed. Other jobs' files, temporary files, symlinks, and names outside the engine's exact filename format are ignored. Retention uses the embedded epoch timestamp for ordering across local timezone changes. Archive history can include a verified primary archive from a run whose copy or post-command later failed. Mirrors keep the latest copied tree and provide no version retention.
 
@@ -577,7 +668,7 @@ Use one YAML document. Missing required fields, unknown fields, duplicate keys, 
 | `scheduler.parallel_jobs` | Boolean, `false` | Set `true` when separately invoked jobs on independent disks can run at the same time. By default they wait for one another, which can help limit disk contention. `--all` and startup still run jobs in order. |
 | `logging.directory` | Absolute host path, unset | Use `/srv/backup-logs` if a host log collector needs direct access. The directory must already exist, be writable, and be separate from backup data. If omitted, run logs go to `BACKUP_STATE_DIR/logs`. |
 | `logging.retention_days` | Integer 0–36500, `10` | Set `14` to keep two weeks of run logs for troubleshooting. Cleanup uses file age in 24-hour days. The default is 10 days, and `0` disables application log cleanup. |
-| `logging.level` | String, `info` | Use `debug` to see lock-wait messages or `warn` to show only warnings and errors from the application. The default `info` also shows routine progress. `error` limits application messages to errors. Levels are case-insensitive, and command output is captured at every level. |
+| `logging.level` | String, `info` | Use `debug` to see lock-wait messages or `warn` to show only warnings and errors from the application. The default `info` also shows routine progress. `error` limits application messages to errors. Levels are case-insensitive, and local command output is captured at every level. |
 | `defaults` | Mapping, optional | Set `defaults.sync.min_free_space_mb` to `2048` to share a 2 GiB reserve across jobs. A job that sets only `sync.delete` still inherits the reserve. Nested mappings merge recursively, and explicit lists replace inherited lists. Use `exclude: []` in a job to clear inherited exclusions. Without `defaults`, each job starts from the built-in settings. |
 | `jobs` | Nonempty list, required | Define separate jobs for hourly documents and weekly photos when their schedules or destinations differ. Each gets its own run history. The config is invalid without at least one job. |
 
@@ -587,8 +678,10 @@ Use one YAML document. Missing required fields, unknown fields, duplicate keys, 
 | --- | --- | --- |
 | `name` | String, required | Use `documents` to select the job with `backup --job documents` and find it in run logs and status reports. Names must be unique and use 1–63 ASCII letters, digits, underscores, or hyphens, beginning with a letter or digit. |
 | `schedule` | String, required | Use `"0 3 * * *"` for a daily backup at 03:00 in the configured timezone. Use a quoted five-field cron expression even for a disabled job. |
-| `sources` | Nonempty list, required | Use `[/srv/photos, /srv/export.sql]` to mirror a directory and an individual file in one run. A missing required source stops the run before synchronization starts. |
-| `sources[].path` | Absolute host path, required in a source mapping | Use `path: /mnt/input-drive/reports` to attach `required_mount` and `sentinel` to this source. For a regular source with no extra options, put the absolute path directly in the list. |
+| `source_connection` | Job only, optional SSH connection name | All source directories are on this server. Omit for local sources, including push jobs. |
+| `connect_timeout_seconds`, `transfer_timeout_seconds` | Pull jobs only, integers 1–300 and 1–86400 | SSH connection timeout (default 10 seconds) and total time limit per incoming rsync (default 3600 seconds). |
+| `sources` | Nonempty list, required | For local sources use `[/srv/photos, /srv/export.sql]` to mirror a directory and an individual file in one run. A missing required source stops the run before synchronization starts. |
+| `sources[].path` | Absolute path, required in a source mapping | For local sources use `path: /mnt/input-drive/reports` to attach `required_mount` and `sentinel` to this source. For a regular source with no extra options, put the absolute path directly in the list. |
 | `destination` | Absolute host path, required | Set `/srv/backup/photos` to give the photo job its own writable mirror root and keep it separate from other jobs and sources. |
 | `force` | Boolean, `false` | Set `true` to let a new job create a missing mirror directory inside an existing writable bind. By default the run fails if the mirror root is missing. Existing roots can receive files and subdirectories either way. |
 | `enabled` | Boolean, `true` | Set `false` while setting up a job's destination. It stays in the config, is excluded from scheduled, startup, and `--all` runs, and a direct invocation is skipped. By default the job is enabled. |
@@ -597,7 +690,8 @@ Use one YAML document. Missing required fields, unknown fields, duplicate keys, 
 | `exclude` | List of strings, `[]` | Use `["/cache/***", "*.tmp"]` to skip each directory source's root cache and temporary files. Patterns apply only to directory sources. With an empty list, no exclusion patterns are applied. |
 | `pre_commands` | List, `[]` | Use a pre-command such as `docker exec app export-data` to generate a fresh database dump before the mirror copies it. With an empty list, the backup uses the source data already present. See [database export examples](examples/databases/README.md). |
 | `post_commands` | List, `[]` | Use a post-command such as `/usr/local/bin/check-backup` to run a site-specific check after the mirror and primary archive succeed. A failed post-command fails the run and skips archive pruning. With an empty list there is no custom follow-up. |
-| `pre_commands[].command`, `post_commands[].command` | Nonempty string, required in a hook mapping | Use a mapping such as `{command: "docker exec app export-data", timeout_seconds: 900}` when the export needs a custom timeout. A plain command string uses the default hook settings. Commands run in the backup process environment using `bash -c`. |
+| `pre_commands[].command`, `post_commands[].command` | Nonempty string, required in a hook mapping | Use a mapping such as `{command: "docker exec app export-data", timeout_seconds: 900}` when the export needs a custom timeout. A plain command string uses the default hook settings. Local commands use `bash -c`. |
+| `pre_commands[].run_on`, `post_commands[].run_on` | `source` or `destination`, omitted by default | Omission keeps the command local. See [execution locations](#centralized-pull-backups). |
 | `pre_commands[].timeout_seconds`, `post_commands[].timeout_seconds` | Integer 1–86400, `300` | Set `900` for an export that can take up to 15 minutes. An omitted timeout gives the command five minutes. Exceeding the limit is a hook failure. |
 | `pre_commands[].continue_on_error`, `post_commands[].continue_on_error` | Boolean, `false` | Set `true` for an optional pre-command, such as a diagnostic collection step, so the backup can proceed with a recorded error and finish at best `partial`. A failed post-command can let later hooks run with this setting, and the run still fails. By default the hook sequence stops at the failure. |
 | `required_mount`, `sentinel` | Optional path and mapping | At job level, these protect the mirror destination. For a job with its source and archive on separate external disks, set each guard on the source mapping and `archive` respectively. The same fields apply to local copies. See the mount fields below. |
@@ -608,7 +702,7 @@ Use one YAML document. Missing required fields, unknown fields, duplicate keys, 
 
 | Field | Type and default | When to set it and what happens |
 | --- | --- | --- |
-| `sync.delete` | Boolean, `false` | Set `true` to remove files missing from a source within its mirror subtree and its plain SSH copies. Extra files stay by default. `--dry-run` previews local deletions only. |
+| `sync.delete` | Boolean, `false` | Set `true` to remove files missing from a source within its mirror subtree and its plain SSH copies. Extra files stay by default. `--dry-run` previews local mirror deletions only for local sources. |
 | `sync.min_free_space_mb` | Integer 0–1000000000, `1024` | Set `2048` to require at least 2 GiB free before starting a mirror update. The default requires 1024 MiB. `0` removes the minimum byte reserve and still checks for free inodes where reported. |
 | `sync.hardlinks` | Boolean, `false` | Set `true` when a source stores several names for the same file inode and you want them to remain hardlinked in the mirror. This works within each directory transfer. With the default `false`, rsync can copy those names as separate files. |
 | `sync.acls` | Boolean, `false` | Set `true` to preserve named-user or group access rules for a shared directory. Rsync and archive creation include ACLs when enabled. The default preserves ordinary mode bits through rsync without copying extended ACLs from the source. |
@@ -666,7 +760,7 @@ Local data paths are absolute within the mounted tree, reject dot segments, and 
 | `TZ` | `UTC` if missing | Set `TZ=Europe/Budapest` in the process environment when that should be the deployment's fallback timezone. A configured YAML `timezone` takes precedence. If both are omitted, the schedule and timestamps use UTC. |
 | Names specified by `mqtt.*_env` | Unset | Supply single-line credentials such as `BACKUP_MQTT_USERNAME` and `BACKUP_MQTT_PASSWORD` when the YAML refers to those names. A configured variable that is missing or empty causes MQTT publication to fail. |
 
-User-defined hooks also inherit the process environment. Restrict its contents to variables needed by the service and its hooks.
+Local hooks also inherit the process environment. Restrict its contents to variables needed by the service and its hooks.
 
 ## CLI and daily operation
 
@@ -685,7 +779,7 @@ docker compose exec backup backup --config /app/config.yaml --validate
 docker compose run --rm backup backup --all
 ```
 
-Use `backup --help` and `backup --version` for CLI details. `--validate` checks the YAML and all schedules. Mounts, live source and destination availability, and free space are checked during a run or dry run. Use `docker compose exec` on a running service so manual runs and listings use its validated snapshot. With the scheduler stopped, `docker compose run --rm` starts a fresh container and loads the current configuration. `--all` runs enabled jobs in order and continues after errors.
+Use `backup --help` and `backup --version` for CLI details. `--validate` checks the YAML and all schedules. Mounts, local source and destination availability, and free space are checked during a run or dry run. Use `docker compose exec` on a running service so manual runs and listings use its validated snapshot. With the scheduler stopped, `docker compose run --rm` starts a fresh container and loads the current configuration. `--all` runs enabled jobs in order and continues after errors.
 
 | Code | Meaning |
 | --- | --- |
@@ -696,13 +790,13 @@ Use `backup --help` and `backup --version` for CLI details. `--validate` checks 
 | 4 | Manual invocation skipped because a job was disabled, running or queued. |
 | 130 / 143 | Direct interruption by SIGINT / SIGTERM. |
 
-`--all` prioritizes 1, then 2, then 3, then 4. Scheduled duplicates are logged and exit zero to avoid a scheduler error for an intentional skip. Dry runs use rsync's native dry run when the destination parent exists. They show validated paths and redacted effective config, itemized changes, planned archives, copy destinations, and local retention candidates. Hooks, MQTT, and normal run logs and state updates are bypassed. If a parent is absent or a skipped pre-command normally generates the source, estimates can be incomplete. Remote checks and retention are deferred. Dry runs use no execution lock and may observe a mirror while a real run changes it.
+`--all` prioritizes 1, then 2, then 3, then 4. Scheduled duplicates are logged and exit zero to avoid a scheduler error for an intentional skip. For local sources, dry runs use rsync's native dry run when the destination parent exists. They show validated paths and redacted effective config, itemized changes, planned archives, copy destinations, and local retention candidates. Hooks, MQTT, and normal run logs and state updates are bypassed. If a parent is absent or a skipped pre-command normally generates the source, estimates can be incomplete. Remote checks and retention are deferred. Dry runs use no execution lock and may observe a mirror while a real run changes it.
 
 For a deployment built from a checkout, run `docker compose up -d --build` after updating the source. For a deployment using a published image, follow the [image update steps](#deploy-from-a-published-image). Startup validates the configuration. Use the manual commands above to inspect a run or diagnose a problem. Keep the same Compose project, named state volume, and host binds when recreating the container. `docker compose down` keeps the named state volume. Adding `-v` removes it and its job history. Backups and logs in host binds survive container removal and recreation.
 
 ## Logs and container health
 
-Each run writes a private `<job>_<run-id>.log` in `BACKUP_STATE_DIR/logs` by default, or in your existing `logging.directory`. The process also sends events and command output to the container logging driver. Logs include local time with offset, severity, job, operation, and error code where applicable. Log cleanup runs daily at midnight independently of backups. It uses file modification time and skips active locked logs, symlinks, and filenames outside the service's run format. Compose rotates its own JSON logs at 10 MB with three files separately from application cleanup.
+Each run writes a private `<job>_<run-id>.log` in `BACKUP_STATE_DIR/logs` by default, or in your existing `logging.directory`. The process also sends events and local command output to the container logging driver. Logs include local time with offset, severity, job, operation, and error code where applicable. Log cleanup runs daily at midnight independently of backups. It uses file modification time and skips active locked logs, symlinks, and filenames outside the service's run format. Compose rotates its own JSON logs at 10 MB with three files separately from application cleanup.
 
 The healthcheck verifies the scheduler process, its configuration snapshot and crontab, and state directories. Use `docker compose ps` to see container health and `docker compose exec backup backup --list-jobs` to see backup outcomes. An initialized scheduler remains healthy when a job fails.
 

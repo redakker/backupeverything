@@ -7,8 +7,18 @@ discard_partial() {
     TEMP_FILE=
 }
 
+discard_pull() {
+    [[ -n ${PULL_STAGE:-} ]] || return 0
+    [[ ${PULL_STAGE%/*} == "$MIRROR" && ${PULL_STAGE##*/} == .pull.?????????? ]] &&
+        path_without_links "$PULL_STAGE" && inspect_path "$MIRROR" write && mount_guard "$JOB" &&
+        read_mount_table && reject_nested_mounts "$MIRROR" &&
+        rm -rf --one-file-system -- "$PULL_STAGE" || return 1
+    PULL_STAGE=
+}
+
 discard_staging() {
     discard_partial
+    discard_pull || log WARN "Could not remove temporary pull directory: $PULL_STAGE"
     [[ -n ${TEMP_ARCHIVE_DIR:-} ]] || return 0
     if path_without_links "$TEMP_ARCHIVE_DIR" &&
         rm -f -- "$TEMP_ARCHIVE_DIR/$ARCHIVE_NAME" &&
@@ -61,10 +71,10 @@ report_final() {
 }
 
 validate_primary() {
-    local reserve
+    local reserve extra=${1:-0}
     reserve=$(jq -r '.sync.min_free_space_mb' <<< "$JOB")
     FREE_MEASURED=null
-    if ! check_destination "$MIRROR" "$JOB" "$reserve"; then
+    if ! check_destination "$MIRROR" "$JOB" "$reserve" "$extra"; then
         [[ $FREE_MEASURED == null ]] || PRIMARY_FREE=$FREE_MEASURED
         record_fs_error sync
         return 1
@@ -96,7 +106,7 @@ retention_for() {
             reject_nested_mounts "$destination" &&
             prune_archives "$destination" "$JOB_NAME" "$keep"; then return 0; fi
     else
-        COPY_STAGE=$stage prepare_ssh "$options" "$destination" || return 1
+        COPY_STAGE=$stage prepare_copy_ssh "$options" "$destination" || return 1
         if remote_command prune "$keep"; then return 0; fi
     fi
     record_error RETENTION_FAILED "$stage" "could not apply archive retention at $destination"
@@ -156,6 +166,14 @@ apply_retention() {
 
 execute_backup() {
     read_job_mounts && validate_primary || return 1
+    if [[ $DIRECTION == pull ]]; then
+        prepare_ssh "$JOB" || { record_error REMOTE_UNREACHABLE sources "$SSH_ERROR"; return 1; }
+        # A pre-command may create the directory. Test login first, then
+        # validate the actual sources after the commands have run.
+        if jq -e '.pre_commands | length>0' <<< "$JOB" >/dev/null; then
+            check_ssh_source || { record_fs_error sources; return 1; }
+        fi
+    fi
     run_hooks pre || return 1
     # Hooks can create source dumps or change mounts. Inspect every source before any rsync.
     read_job_mounts && validate_primary || return 1
@@ -171,14 +189,21 @@ execute_backup() {
     transfer_copies || :
     discard_staging
     run_hooks post || return 1
+    if [[ $DIRECTION == pull && ( $ERRORS != '[]' || $LOG_FAILED == true ) ]]; then
+        log WARN 'Skipping retention after incomplete pull'
+        return 0
+    fi
     read_job_mounts || return 1
     apply_retention || :
 }
 
 preview_retention() {
-    local directory=$1 options=$2 stage=$3
+    local directory=$1 options=$2 stage=$3 keep
+    keep=$(jq -r '.retention_count' <<< "$options")
+    if (( keep == 0 )); then log INFO "Would keep all archives in $directory"; return 0; fi
+    log INFO "After success, would keep $keep archives for $JOB_NAME in $directory"
     if [[ -d $directory ]]; then
-        prune_archives "$directory" "$JOB_NAME" "$(jq -r '.retention_count' <<< "$options")" preview ||
+        prune_archives "$directory" "$JOB_NAME" "$keep" preview ||
             { record_error RETENTION_FAILED "$stage" "cannot preview retention in $directory"; return 1; }
     fi
 }
@@ -186,15 +211,17 @@ preview_retention() {
 preview_job() {
     local ok=0 archive copy destination name
     local LOG_LEVEL=info
-    jq --argjson job "$JOB" 'del(.paths) | .jobs=[$job] |
+    jq --arg name "$JOB_NAME" 'del(.paths,.ssh_connections,.mqtt) | .jobs |= map(select(.name==$name) | del(.source_host)) |
         walk(if type == "object" then
             (if has("command") then .command="<redacted>" else . end) |
             (if has("sentinel") then .sentinel.value="<redacted>" else . end)
         else . end)' <<< "$CONFIG" || return 2
     log INFO 'Dry run: hooks, writes, retention deletions, MQTT and state updates are disabled'
     log INFO 'Results are estimates. Skipped pre-commands may normally create or change sources.'
+    log INFO "Plan: direction=$DIRECTION${SOURCE_CONNECTION:+ source_connection=$SOURCE_CONNECTION}, local mirror=$MIRROR"
+    run_hooks pre preview && run_hooks post preview || return 1
     read_job_mounts && validate_primary || return 1
-    if validate_sources; then sync_sources preview || ok=1; else record_fs_error sources; ok=1; fi
+    if validate_sources preview; then sync_sources preview || ok=1; else record_fs_error sources; ok=1; fi
     if [[ -n $ARCHIVE_DIR ]]; then
         archive=$(jq -c '.archive' <<< "$JOB")
         log INFO "Would create, verify and finalize a tar.gz archive in $ARCHIVE_DIR"
@@ -207,6 +234,8 @@ preview_job() {
     elif [[ $TEMP_ARCHIVE == true ]]; then
         log INFO "Would create and verify one temporary tar.gz in $TEMP_ROOT and remove it after copying"
         check_temp_storage || { record_fs_error archive; ok=1; }
+    else
+        log INFO 'No primary archive or archive retention planned'
     fi
     while IFS= read -r copy; do
         name=$(jq -r '.name' <<< "$copy")
@@ -240,7 +269,12 @@ run_job() {
     fi
     ERRORS='[]' COPY_REPORTS='[]' SUCCESSFUL_COPIES=()
     MIRROR=$(host_path "$(jq -r '.destination' <<< "$JOB")")
-    ARCHIVE_DIR= TEMP_ARCHIVE_DIR= TEMP_ARCHIVE=false TEMP_ROOT=/tmp
+    DIRECTION=$(jq -er '.direction | select(IN("pull","local","push"))' <<< "$JOB") ||
+        { config_error "invalid backup direction for $name"; return 2; }
+    SOURCE_CONNECTION=$(jq -r '.source_connection // empty' <<< "$JOB")
+    SOURCE_CONNECT_TIMEOUT=$(jq -r '.connect_timeout_seconds // empty' <<< "$JOB")
+    SOURCE_HOST=$(jq -r '.source_host // empty' <<< "$JOB")
+    PULL_STAGE= ARCHIVE_DIR= TEMP_ARCHIVE_DIR= TEMP_ARCHIVE=false TEMP_ROOT=/tmp
     if jq -e '.archive.enabled and .archive.directory' <<< "$JOB" >/dev/null; then
         ARCHIVE_DIR=$(host_path "$(jq -r '.archive.directory' <<< "$JOB")")
     elif jq -e 'any(.copies[]; .compress != false)' <<< "$JOB" >/dev/null; then
@@ -291,7 +325,7 @@ run_job() {
         report_final failed || :
         return 1
     fi
-    log INFO 'Backup started'
+    log INFO "Backup started: direction=$DIRECTION${SOURCE_CONNECTION:+ source_connection=$SOURCE_CONNECTION}"
     if ! payload=$(make_report running) || ! persist_status "$name" "$payload"; then
         record_error INTERNAL_ERROR state 'could not persist running status'
         report_final failed || :
